@@ -61,12 +61,28 @@ class H_functions:
     
     def H_pinv(self, vec):
         """
-        Multiplies the input vector by the pseudo inverse of H
+        Multiplies the input vector by the pseudo inverse of H (zero-safe for zeroed singular values)
         """
         temp = self.Ut(vec)
         singulars = self.singulars()
-        temp[:, :singulars.shape[0]] = temp[:, :singulars.shape[0]] / singulars
+        n_s = singulars.shape[0]
+        s_slice = singulars[:n_s]
+        safe_inv = torch.where(
+            s_slice > 0,
+            1.0 / s_slice.clamp_min(1e-12),
+            torch.zeros_like(s_slice),
+        )
+        temp[:, :n_s] = temp[:, :n_s] * safe_inv
         return self.V(self.add_zeros(temp))
+
+
+def _reflect_idx(idx, length):
+    while idx < 0 or idx >= length:
+        if idx < 0:
+            idx = -idx - 1
+        if idx >= length:
+            idx = (length - 1) - (idx - length)
+    return idx
 
 #a memory inefficient implementation for any general degradation H
 class GeneralH(H_functions):
@@ -111,9 +127,14 @@ class Inpainting(H_functions):
     def __init__(self, channels, img_dim, missing_indices, device):
         self.channels = channels
         self.img_dim = img_dim
-        self._singulars = torch.ones(channels * img_dim**2 - missing_indices.shape[0]).to(device)
-        self.missing_indices = missing_indices
-        self.kept_indices = torch.Tensor([i for i in range(channels * img_dim**2) if i not in missing_indices]).to(device).long()
+        total = channels * img_dim**2
+        missing_indices = missing_indices.to(device).long().reshape(-1)
+        keep_mask = torch.ones(total, dtype=torch.bool, device=device)
+        if missing_indices.numel() > 0:
+            keep_mask[missing_indices] = False
+        self.missing_indices = torch.nonzero(~keep_mask, as_tuple=False).reshape(-1).long()
+        self.kept_indices = torch.nonzero(keep_mask, as_tuple=False).reshape(-1).long()
+        self._singulars = torch.ones(self.kept_indices.shape[0], device=device)
 
     def V(self, vec):
         temp = vec.clone().reshape(vec.shape[0], -1)
@@ -230,7 +251,8 @@ class Colorization(H_functions):
         self.channels = 3
         self.img_dim = img_dim
         #Do the SVD for the per-pixel matrix
-        H = torch.Tensor([[0.3333, 0.3334, 0.3333]]).to(device)
+        self.weights = torch.tensor([0.3333, 0.3334, 0.3333], device=device)
+        H = self.weights.unsqueeze(0)
         self.U_small, self.singulars_small, self.V_small = torch.svd(H, some=False)
         self.Vt_small = self.V_small.transpose(0, 1)
 
@@ -281,12 +303,19 @@ class WalshHadamardCS(H_functions):
         a = a.reshape(vec.shape[0], self.channels, self.img_dim**2) / self.img_dim
         return a
 
-    def __init__(self, channels, img_dim, ratio, perm, device):
+    def __init__(self, channels, img_dim, ratio, perm, device, keep_count=None):
         self.channels = channels
         self.img_dim = img_dim
         self.ratio = ratio
-        self.perm = perm
-        self._singulars = torch.ones(channels * img_dim**2 // ratio, device=device)
+        self.perm = perm.to(device).long()
+        n_pix = img_dim ** 2
+        if keep_count is not None:
+            k = max(1, min(int(keep_count), n_pix))
+        else:
+            k = max(1, int(n_pix // ratio))
+        self.keep_count = k
+        self.keep_ratio = float(k) / float(n_pix)
+        self._singulars = torch.ones(channels * k, device=device)
 
     def V(self, vec):
         temp = torch.zeros(vec.shape[0], self.channels, self.img_dim**2, device=vec.device)
@@ -307,7 +336,7 @@ class WalshHadamardCS(H_functions):
 
     def add_zeros(self, vec):
         out = torch.zeros(vec.shape[0], self.channels * self.img_dim**2, device=vec.device)
-        out[:, :self.channels * self.img_dim**2 // self.ratio] = vec.clone().reshape(vec.shape[0], -1)
+        out[:, :self.channels * self.keep_count] = vec.clone().reshape(vec.shape[0], -1)
         return out
 
 #Convolution-based super-resolution
@@ -320,28 +349,33 @@ class SRConv(H_functions):
         return torch.matmul(v.reshape(v.shape[0] * self.channels, dim,
                         dim), M).reshape(v.shape[0], self.channels, dim, M.shape[1])
 
-    def __init__(self, kernel, channels, img_dim, device, stride = 1):
+    def __init__(self, kernel, channels, img_dim, device, stride=1, ZERO=3e-2):
         self.img_dim = img_dim
         self.channels = channels
         self.ratio = stride
+        self.kernel = kernel.detach().clone().to(device)
+        self.zero_threshold = float(ZERO)
         small_dim = img_dim // stride
         self.small_dim = small_dim
         #build 1D conv matrix
         H_small = torch.zeros(small_dim, img_dim, device=device)
-        for i in range(stride//2, img_dim + stride//2, stride):
-            for j in range(i - kernel.shape[0]//2, i + kernel.shape[0]//2):
-                j_effective = j
-                #reflective padding
-                if j_effective < 0: j_effective = -j_effective-1
-                if j_effective >= img_dim: j_effective = (img_dim - 1) - (j_effective - img_dim)
+        k_len = kernel.shape[0]
+        half = k_len // 2
+        end_offset = half + (k_len % 2)
+        for i in range(stride // 2, img_dim + stride // 2, stride):
+            for j in range(i - half, i + end_offset):
+                j_effective = _reflect_idx(j, img_dim)
                 #matrix building
-                H_small[i // stride, j_effective] += kernel[j - i + kernel.shape[0]//2]
+                H_small[i // stride, j_effective] += kernel[j - i + half]
+        self.H_small = H_small
         #get the svd of the 1D conv
         self.U_small, self.singulars_small, self.V_small = torch.svd(H_small, some=False)
-        ZERO = 3e-2
+        self.raw_singulars_small = self.singulars_small.clone()
         self.singulars_small[self.singulars_small < ZERO] = 0
+        self.num_zeroed_1d = int((self.singulars_small == 0).sum().item())
         #calculate the singular values of the big matrix
         self._singulars = torch.matmul(self.singulars_small.reshape(small_dim, 1), self.singulars_small.reshape(1, small_dim)).reshape(small_dim**2)
+        self.num_zeroed_2d = int((self._singulars == 0).sum().item())
         #permutation for matching the singular values. See P_1 in Appendix D.5.
         self._perm = torch.Tensor([self.img_dim * i + j for i in range(self.small_dim) for j in range(self.small_dim)] + \
                                   [self.img_dim * i + j for i in range(self.small_dim) for j in range(self.small_dim, self.img_dim)]).to(device).long()
@@ -385,7 +419,7 @@ class SRConv(H_functions):
         return temp.reshape(vec.shape[0], -1)
 
     def singulars(self):
-        return self._singulars.repeat_interleave(3).reshape(-1)
+        return self._singulars.repeat_interleave(self.channels).reshape(-1)
 
     def add_zeros(self, vec):
         reshaped = vec.clone().reshape(vec.shape[0], -1)
@@ -403,21 +437,37 @@ class Deblurring(H_functions):
         return torch.matmul(v.reshape(v.shape[0] * self.channels, self.img_dim,
                         self.img_dim), M).reshape(v.shape[0], self.channels, self.img_dim, M.shape[1])
 
-    def __init__(self, kernel, channels, img_dim, device, ZERO = 3e-2):
+    def __init__(self, kernel, channels, img_dim, device, ZERO=3e-2, boundary="zero"):
         self.img_dim = img_dim
         self.channels = channels
-        #build 1D conv matrix
+        self.kernel = kernel.detach().clone().to(device)
+        self.boundary = boundary
+        self.zero_threshold = float(ZERO)
+        #build 1D conv matrix (includes all taps for odd kernels, e.g. 9 taps for 9x9 uniform blur)
         H_small = torch.zeros(img_dim, img_dim, device=device)
+        k_len = kernel.shape[0]
+        half = k_len // 2
+        end_offset = half + (k_len % 2)
         for i in range(img_dim):
-            for j in range(i - kernel.shape[0]//2, i + kernel.shape[0]//2):
-                if j < 0 or j >= img_dim: continue
-                H_small[i, j] = kernel[j - i + kernel.shape[0]//2]
+            for j in range(i - half, i + end_offset):
+                k_val = kernel[j - i + half]
+                if j < 0 or j >= img_dim:
+                    if boundary == "reflect":
+                        j_eff = _reflect_idx(j, img_dim)
+                        H_small[i, j_eff] += k_val
+                    else:
+                        continue
+                else:
+                    H_small[i, j] += k_val
+        self.H_small = H_small
         #get the svd of the 1D conv
         self.U_small, self.singulars_small, self.V_small = torch.svd(H_small, some=False)
-        #ZERO = 3e-2
+        self.raw_singulars_small = self.singulars_small.clone()
         self.singulars_small[self.singulars_small < ZERO] = 0
+        self.num_zeroed_1d = int((self.singulars_small == 0).sum().item())
         #calculate the singular values of the big matrix
         self._singulars = torch.matmul(self.singulars_small.reshape(img_dim, 1), self.singulars_small.reshape(1, img_dim)).reshape(img_dim**2)
+        self.num_zeroed_2d = int((self._singulars == 0).sum().item())
         #sort the big matrix singulars and save the permutation
         self._singulars, self._perm = self._singulars.sort(descending=True) #, stable=True)
 
@@ -458,7 +508,7 @@ class Deblurring(H_functions):
         return temp.reshape(vec.shape[0], -1)
 
     def singulars(self):
-        return self._singulars.repeat(1, 3).reshape(-1)
+        return self._singulars.repeat_interleave(self.channels).reshape(-1)
 
     def add_zeros(self, vec):
         return vec.clone().reshape(vec.shape[0], -1)
@@ -473,29 +523,57 @@ class Deblurring2D(H_functions):
         return torch.matmul(v.reshape(v.shape[0] * self.channels, self.img_dim,
                         self.img_dim), M).reshape(v.shape[0], self.channels, self.img_dim, M.shape[1])
 
-    def __init__(self, kernel1, kernel2, channels, img_dim, device):
+    def __init__(self, kernel1, kernel2, channels, img_dim, device, ZERO=3e-2, boundary="zero"):
         self.img_dim = img_dim
         self.channels = channels
-        #build 1D conv matrix - kernel1
+        self.kernel1 = kernel1.detach().clone().to(device)  # vertical (rows)
+        self.kernel2 = kernel2.detach().clone().to(device)  # horizontal (cols)
+        self.boundary = boundary
+        self.zero_threshold = float(ZERO)
+        #build 1D conv matrix - kernel1 (vertical)
         H_small1 = torch.zeros(img_dim, img_dim, device=device)
+        k1_len = kernel1.shape[0]
+        h1 = k1_len // 2
+        e1 = h1 + (k1_len % 2)
         for i in range(img_dim):
-            for j in range(i - kernel1.shape[0]//2, i + kernel1.shape[0]//2):
-                if j < 0 or j >= img_dim: continue
-                H_small1[i, j] = kernel1[j - i + kernel1.shape[0]//2]
-        #build 1D conv matrix - kernel2
+            for j in range(i - h1, i + e1):
+                k_val = kernel1[j - i + h1]
+                if j < 0 or j >= img_dim:
+                    if boundary == "reflect":
+                        H_small1[i, _reflect_idx(j, img_dim)] += k_val
+                    else:
+                        continue
+                else:
+                    H_small1[i, j] += k_val
+        #build 1D conv matrix - kernel2 (horizontal)
         H_small2 = torch.zeros(img_dim, img_dim, device=device)
+        k2_len = kernel2.shape[0]
+        h2 = k2_len // 2
+        e2 = h2 + (k2_len % 2)
         for i in range(img_dim):
-            for j in range(i - kernel2.shape[0]//2, i + kernel2.shape[0]//2):
-                if j < 0 or j >= img_dim: continue
-                H_small2[i, j] = kernel2[j - i + kernel2.shape[0]//2]
+            for j in range(i - h2, i + e2):
+                k_val = kernel2[j - i + h2]
+                if j < 0 or j >= img_dim:
+                    if boundary == "reflect":
+                        H_small2[i, _reflect_idx(j, img_dim)] += k_val
+                    else:
+                        continue
+                else:
+                    H_small2[i, j] += k_val
+        self.H_small1 = H_small1
+        self.H_small2 = H_small2
         #get the svd of the 1D conv
         self.U_small1, self.singulars_small1, self.V_small1 = torch.svd(H_small1, some=False)
         self.U_small2, self.singulars_small2, self.V_small2 = torch.svd(H_small2, some=False)
-        ZERO = 3e-2
+        self.raw_singulars_small1 = self.singulars_small1.clone()
+        self.raw_singulars_small2 = self.singulars_small2.clone()
         self.singulars_small1[self.singulars_small1 < ZERO] = 0
         self.singulars_small2[self.singulars_small2 < ZERO] = 0
+        self.num_zeroed_1d_v = int((self.singulars_small1 == 0).sum().item())
+        self.num_zeroed_1d_h = int((self.singulars_small2 == 0).sum().item())
         #calculate the singular values of the big matrix
         self._singulars = torch.matmul(self.singulars_small1.reshape(img_dim, 1), self.singulars_small2.reshape(1, img_dim)).reshape(img_dim**2)
+        self.num_zeroed_2d = int((self._singulars == 0).sum().item())
         #sort the big matrix singulars and save the permutation
         self._singulars, self._perm = self._singulars.sort(descending=True) #, stable=True)
 
@@ -536,7 +614,7 @@ class Deblurring2D(H_functions):
         return temp.reshape(vec.shape[0], -1)
 
     def singulars(self):
-        return self._singulars.repeat(1, 3).reshape(-1)
+        return self._singulars.repeat_interleave(self.channels).reshape(-1)
 
     def add_zeros(self, vec):
         return vec.clone().reshape(vec.shape[0], -1)

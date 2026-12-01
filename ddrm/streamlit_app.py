@@ -22,6 +22,8 @@ if PROJECT_ROOT not in sys.path:
 from models.diffusion import Model
 from runners.diffusion import Diffusion
 from datasets import data_transform, inverse_data_transform
+from experiment_methods import load_openai_diffusion_and_classifier
+from ddrm_tab import render_ddrm_experiment_tab, render_sidebar_experiment_checkpoints
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -76,10 +78,19 @@ def load_state_dict(model, ckpt_path, device):
 def load_model_and_config(config_path, ckpt_path, device_str):
     config = load_config(config_path)
     device = torch.device(device_str)
-    model = Model(config)
-    load_state_dict(model, ckpt_path, device)
-    model.to(device)
-    model.eval()
+    if getattr(config.model, "type", "simple") == "openai":
+        model, _ = load_openai_diffusion_and_classifier(
+            image_size=int(config.data.image_size),
+            diffusion_ckpt_path=ckpt_path,
+            device=device,
+            class_cond=bool(getattr(config.model, "class_cond", False)),
+            classifier_ckpt_path=None,
+        )
+    else:
+        model = Model(config)
+        load_state_dict(model, ckpt_path, device)
+        model.to(device)
+        model.eval()
     return config, model
 
 
@@ -431,17 +442,21 @@ def render_compare_slider(left_img, right_img, width, height, key, label_left="�
     display: flex;
     justify-content: space-between;
     align-items: center;
-    margin-bottom: 12px;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 10px;
     width: 100%;
 }}
 .comp-header-badge {{
-    padding: 6px 16px;
+    padding: 5px 11px;
     border-radius: 20px;
-    font-size: 13px;
+    font-size: 12px;
     font-weight: 700;
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
+    max-width: 100%;
+    box-sizing: border-box;
     white-space: nowrap;
 }}
 .badge-left-hdr {{
@@ -616,7 +631,7 @@ def render_compare_slider(left_img, right_img, width, height, key, label_left="�
     function slideFinish() {{
         clicked = false;
         window.removeEventListener("mousemove", slideMove);
-        window.removeEventListener("touchmove", slideFinish);
+        window.removeEventListener("touchmove", slideMove);
     }}
 
     // Khởi tạo vị trí 50% ở chính giữa
@@ -629,7 +644,10 @@ def render_compare_slider(left_img, right_img, width, height, key, label_left="�
 }})();
 </script>
 """
-    components.html(html, height=height + 80, width=width + 30)
+    if hasattr(st, "iframe"):
+        st.iframe(html, height=height + 100, width=width + 48)
+    else:
+        components.html(html, height=height + 100, width=width + 48)
 
 
 def render_ddim_step_scrubber(
@@ -838,7 +856,10 @@ def render_ddim_step_scrubber(
 }})();
 </script>
 """
-    components.html(html, height=total_height + 30, scrolling=False)
+    if hasattr(st, "iframe"):
+        st.iframe(html, height=total_height + 30)
+    else:
+        components.html(html, height=total_height + 30, scrolling=False)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1091,22 +1112,35 @@ def main():
             ckpt_path = st.text_input("Đường dẫn Model (.pth):", value=default_ckpt, key="sidebar_ckpt_path")
             config_path = st.text_input("Đường dẫn Config (.yml):", value=default_config, key="sidebar_config_path")
 
-    # Kiểm tra tồn tại file model và config
-    if not os.path.isfile(ckpt_path):
-        st.error(f"❌ Không tìm thấy file model checkpoint tại: `{ckpt_path}`")
-        return
-
+    # Kiểm tra config (bắt buộc để biết kích thước ảnh)
     if not os.path.isfile(config_path):
         st.error(f"❌ Không tìm thấy file config tại: `{config_path}`")
         return
 
-    # Tải model vào bộ nhớ cache
-    with st.spinner("Đang nạp mô hình vào bộ nhớ..."):
-        try:
-            config, model = load_model_and_config(config_path, ckpt_path, device_choice)
-        except Exception as e:
-            st.error(f"Lỗi khi nạp mô hình: {e}")
-            return
+    # Tải model diffusion vào bộ nhớ cache (nếu thiếu checkpoint, vẫn mở app và đánh dấu Thiếu checkpoint)
+    diffusion_ready = False
+    diffusion_error = ""
+    model = None
+    if not os.path.isfile(ckpt_path):
+        config = load_config(config_path)
+        diffusion_error = f"Không tìm thấy checkpoint diffusion tại `{ckpt_path}`."
+    else:
+        with st.spinner("Đang nạp mô hình diffusion vào bộ nhớ..."):
+            try:
+                config, model = load_model_and_config(config_path, ckpt_path, device_choice)
+                diffusion_ready = True
+            except Exception as e:
+                config = load_config(config_path)
+                diffusion_error = f"Lỗi nạp checkpoint diffusion: {e}"
+
+    # Bổ sung khu vực cấu hình checkpoint DDRM-CC & DGP ở Sidebar
+    exp_ctx, exp_extra_cfg = render_sidebar_experiment_checkpoints(
+        default_ckpt_path=ckpt_path,
+        config=config,
+        device_choice=device_choice,
+        diffusion_ready=diffusion_ready,
+        diffusion_error=diffusion_error,
+    )
 
     # ── HEADER GỌN GÀNG, TINH TẾ ─────────────────────────────────────────────
     st.markdown(
@@ -1114,7 +1148,7 @@ def main():
         <div class="app-header">
             <div class="app-header-left">
                 <h1 class="app-title">✨ AI Diffusion Studio</h1>
-                <p class="app-subtitle">Mô hình khuếch tán: Khôi phục ảnh (DDRM) & Sinh ảnh khuôn mặt (DDIM / DDPM)</p>
+                <p class="app-subtitle">Đánh giá đa tác vụ & đa phương pháp DDRM · So sánh sinh ảnh DDIM / DDPM</p>
             </div>
             <div class="app-header-badges">
                 <span class="header-pill pill-model">📐 {config.data.image_size}×{config.data.image_size} px</span>
@@ -1127,338 +1161,30 @@ def main():
 
     # ── TABS CHỨC NĂNG ───────────────────────────────────────────────────────
     tab_restore, tab_generate, tab_guide = st.tabs([
-        "🛠️ Phục hồi ảnh (DDRM)",
+        "🧪 Thực nghiệm DDRM",
         "🎨 Sinh ảnh: DDIM vs DDPM",
         "📖 Hướng dẫn & Giới thiệu",
     ])
 
     # ═════════════════════════════════════════════════════════════════════════
-    # TAB 1: PHỤC HỒI ẢNH (DDRM)
+    # TAB 1: THỰC NGHIỆM DDRM (ĐA TÁC VỤ & ĐA PHƯƠNG PHÁP)
     # ═════════════════════════════════════════════════════════════════════════
     with tab_restore:
-        col_input, col_settings = st.columns([1, 1], gap="large")
-
-        input_pil = None
-        suggested_task = None
-        degraded_base_dir = os.path.abspath(os.path.join(CURRENT_DIR, "..", "Test_Degraded"))
-
-        with col_input:
-            st.markdown("#### 1. Chọn ảnh đầu vào")
-            source_options = ["🖼️ Ảnh mẫu (Test)", "📁 Tải ảnh từ máy tính"]
-            if os.path.isdir(degraded_base_dir):
-                source_options.insert(1, "📦 Bộ ảnh hư tổn (Test_Degraded)")
-
-            input_source = st.radio(
-                "Nguồn ảnh:",
-                source_options,
-                horizontal=True,
-                key="ddrm_input_source_radio",
-            )
-
-            if "Test_Degraded" in input_source:
-                if os.path.isdir(degraded_base_dir):
-                    subfolders = sorted([f for f in os.listdir(degraded_base_dir) if os.path.isdir(os.path.join(degraded_base_dir, f))])
-                    col_subf, col_subimg = st.columns(2)
-                    with col_subf:
-                        selected_folder = st.selectbox("Thư mục lỗi:", subfolders, index=0, key="ddrm_deg_folder_select")
-                    folder_path = os.path.join(degraded_base_dir, selected_folder)
-                    deg_files = sorted([f for f in os.listdir(folder_path) if f.lower().endswith((".png", ".jpg", ".jpeg"))])
-                    with col_subimg:
-                        selected_deg_file = st.selectbox("Chọn ảnh:", deg_files, index=0, key="ddrm_deg_file_select")
-
-                    input_pil = Image.open(os.path.join(folder_path, selected_deg_file))
-
-                    folder_to_deg = {
-                        "01_denoise_hat": "deno",
-                        "02_sieu_phan_giai_sr2": "sr2",
-                        "03_sieu_phan_giai_sr4": "sr4",
-                        "04_mo_gaussian": "deblur_gauss",
-                        "05_mo_deu_uniform": "deblur_uni",
-                        "06_mo_rung_tay_motion": "deblur_aniso",
-                        "07_va_anh_inpainting": "inp",
-                        "08_va_chu_lolcat": "inp_lolcat",
-                        "09_den_trang_color": "color",
-                    }
-                    suggested_task = folder_to_deg.get(selected_folder, None)
-
-            elif "Ảnh mẫu" in input_source:
-                if os.path.isdir(test_dir):
-                    valid_exts = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
-                    all_test_imgs = sorted([f for f in os.listdir(test_dir) if f.lower().endswith(valid_exts)])
-                    if all_test_imgs:
-                        sample_pool = all_test_imgs[:100]
-                        col_select, col_rand = st.columns([3, 2])
-                        with col_rand:
-                            st.write("")
-                            st.write("")
-                            if st.button("🎲 Đổi ảnh", key="ddrm_rand_img_btn"):
-                                st.session_state["ddrm_test_img_select"] = str(np.random.choice(sample_pool))
-                        with col_select:
-                            selected_file = st.selectbox(
-                                "Chọn ảnh mẫu:",
-                                sample_pool,
-                                index=0,
-                                key="ddrm_test_img_select",
-                            )
-
-                        img_full_path = os.path.join(test_dir, selected_file)
-                        input_pil = Image.open(img_full_path)
-                    else:
-                        st.warning("Thư mục Test không có file ảnh nào.")
-                else:
-                    st.warning(f"Không tìm thấy thư mục Test tại: `{test_dir}`")
-
-            else:
-                uploaded = st.file_uploader(
-                    "Tải lên ảnh bất kỳ:",
-                    type=["png", "jpg", "jpeg", "webp", "bmp"],
-                    key="ddrm_file_uploader",
-                )
-                if uploaded is not None:
-                    input_pil = Image.open(uploaded)
-
-            if input_pil is not None:
-                image_size = config.data.image_size
-                input_pil = input_pil.convert("RGB").resize((image_size, image_size), Image.BICUBIC)
-                display_input = input_pil.resize((image_size * zoom_factor, image_size * zoom_factor), Image.NEAREST)
-
-                preview_title = "Ảnh hư tổn đầu vào" if "Test_Degraded" in input_source else "Ảnh đầu vào"
-                st.markdown(
-                    f"""
-                    <div class="img-card">
-                        <div class="img-card-title">{preview_title} ({image_size}×{image_size} px)</div>
-                    </div>
-                    """,
-                    unsafe_allow_html=True,
-                )
-                st.image(display_input, use_container_width=False, width=image_size * zoom_factor)
-
-        with col_settings:
-            st.markdown("#### 2. Thiết lập phục hồi")
-            task_keys = list(RESTORATION_TASKS.keys())
-            default_task_idx = 0
-            if suggested_task and suggested_task in task_keys:
-                default_task_idx = task_keys.index(suggested_task)
-
-            task_select_key = f"task_sel_{input_source}_{suggested_task or 'default'}"
-            task_key = st.selectbox(
-                "Mục đích xử lý ảnh:",
-                task_keys,
-                format_func=lambda k: RESTORATION_TASKS[k]["name"],
-                index=default_task_idx,
-                key=task_select_key,
-            )
-            selected_task = RESTORATION_TASKS[task_key]
-            st.caption(f"💡 *{selected_task['desc']}*")
-
-            default_sim_idx = 1 if "Test_Degraded" in input_source else 0
-            sim_choice = st.radio(
-                "Chế độ thực hiện:",
-                [
-                    "Mô phỏng suy thoái (Tạo hư tổn từ ảnh mẫu & Khôi phục)",
-                    "Khôi phục trực tiếp (Ảnh đã bị hư tổn sẵn)",
-                ],
-                index=default_sim_idx,
-                key=f"sim_mode_{input_source}",
-            )
-            is_simulate = "Mô phỏng" in sim_choice
-
-            with st.expander("⚙️ Tinh chỉnh nâng cao (Tùy chọn)", expanded=False):
-                timesteps = st.slider(
-                    "Số bước khử nhiễu (Timesteps):",
-                    min_value=10,
-                    max_value=100,
-                    value=20,
-                    step=5,
-                    key="ddrm_timesteps_slider",
-                )
-                seed_val = st.number_input(
-                    "Mã số ngẫu nhiên (Seed):",
-                    min_value=0,
-                    max_value=999999,
-                    value=1234,
-                    step=1,
-                    key="ddrm_seed_input",
-                )
-
-            st.write("")
-            run_restore_btn = st.button(
-                "🚀 Bắt đầu phục hồi",
-                type="primary",
-                use_container_width=True,
-                key="ddrm_run_restore_btn",
-            )
-
-        # ── KẾT QUẢ PHỤC HỒI ─────────────────────────────────────────────────
-        if run_restore_btn:
-            if input_pil is None:
-                st.error("⚠️ Vui lòng chọn hoặc tải lên một bức ảnh trước khi bấm chạy!")
-            else:
-                deg = selected_task["deg"]
-                sigma_0 = selected_task["sigma_0"]
-                eta = selected_task["eta"]
-                etaB = selected_task["etaB"]
-
-                image_size = config.data.image_size
-                device = torch.device(device_choice)
-
-                torch.manual_seed(int(seed_val))
-                np.random.seed(int(seed_val))
-                if torch.cuda.is_available():
-                    torch.cuda.manual_seed_all(int(seed_val))
-
-                args = type("Args", (), {})()
-                args.timesteps = int(timesteps)
-                args.eta = float(eta)
-                args.etaB = float(etaB)
-                args.deg = deg
-                if deg.startswith("sr"):
-                    ratio = int(deg.replace("sr", ""))
-                    args.sigma_0 = (float(sigma_0) * 2.0) / ratio
-                elif deg.startswith("deblur") and not is_simulate:
-                    args.sigma_0 = max(float(sigma_0), 0.01) * 2.0
-                else:
-                    args.sigma_0 = float(sigma_0) * 2.0
-
-                diffusion = Diffusion(args, config, device=device)
-
-                with st.spinner("⏳ Đang tính toán toán tử nghịch đảo và phục hồi ảnh bằng DDRM..."):
-                    try:
-                        input_tensor = transforms.ToTensor()(input_pil).unsqueeze(0).to(device)
-                        inp_mask = None
-                        if deg == "inp" and not is_simulate:
-                            inp_mask = infer_inp_mask_from_image(input_tensor)
-
-                        H_funcs = build_degradation(deg, config, device, inp_mask=inp_mask)
-
-                        y_0, degraded_pil = prepare_measurement(
-                            input_tensor=input_tensor,
-                            config=config,
-                            deg=deg,
-                            device=device,
-                            H_funcs=H_funcs,
-                            sigma_0=float(sigma_0) * 2.0,
-                            simulate=is_simulate,
-                        )
-
-                        x_init = torch.randn(
-                            1,
-                            config.data.channels,
-                            config.data.image_size,
-                            config.data.image_size,
-                            device=device,
-                        )
-
-                        with torch.inference_mode():
-                            restored = diffusion.sample_image(
-                                x_init,
-                                model,
-                                H_funcs,
-                                y_0,
-                                args.sigma_0,
-                                last=True,
-                            )
-
-                        restored_tensor = inverse_data_transform(config, restored).clamp(0, 1).squeeze(0).cpu()
-                        restored_pil = transforms.ToPILImage()(restored_tensor)
-
-                        st.success("🎉 Đã phục hồi ảnh thành công!")
-
-                        st.markdown("### 📊 Kết quả so sánh")
-                        comp_w = image_size * zoom_factor
-
-                        if is_simulate:
-                            res_c1, res_c2, res_c3 = st.columns(3)
-                            with res_c1:
-                                st.markdown(
-                                    """
-                                    <div class="img-card">
-                                        <div class="img-card-title">1. Ảnh gốc ban đầu</div>
-                                    </div>
-                                    """,
-                                    unsafe_allow_html=True,
-                                )
-                                st.image(input_pil.resize((comp_w, comp_w), Image.NEAREST), width=comp_w)
-
-                            with res_c2:
-                                st.markdown(
-                                    """
-                                    <div class="img-card">
-                                        <div class="img-card-title">2. Ảnh suy thoái (Mô phỏng)</div>
-                                    </div>
-                                    """,
-                                    unsafe_allow_html=True,
-                                )
-                                st.image(degraded_pil.resize((comp_w, comp_w), Image.NEAREST), width=comp_w)
-
-                            with res_c3:
-                                st.markdown(
-                                    """
-                                    <div class="img-card">
-                                        <div class="img-card-title">3. Ảnh đã khôi phục (DDRM)</div>
-                                    </div>
-                                    """,
-                                    unsafe_allow_html=True,
-                                )
-                                st.image(restored_pil.resize((comp_w, comp_w), Image.NEAREST), width=comp_w)
-                        else:
-                            res_c1, res_c2 = st.columns(2)
-                            with res_c1:
-                                st.markdown(
-                                    """
-                                    <div class="img-card">
-                                        <div class="img-card-title">1. Ảnh hư tổn đầu vào</div>
-                                    </div>
-                                    """,
-                                    unsafe_allow_html=True,
-                                )
-                                st.image(degraded_pil.resize((comp_w, comp_w), Image.NEAREST), width=comp_w)
-
-                            with res_c2:
-                                st.markdown(
-                                    """
-                                    <div class="img-card">
-                                        <div class="img-card-title">2. Ảnh đã khôi phục (DDRM)</div>
-                                    </div>
-                                    """,
-                                    unsafe_allow_html=True,
-                                )
-                                st.image(restored_pil.resize((comp_w, comp_w), Image.NEAREST), width=comp_w)
-
-                        st.markdown("---")
-                        st.markdown("#### ↔️ Kéo thanh trượt để so sánh trực tiếp")
-
-                        slider_col_l, slider_col_c, slider_col_r = st.columns([1, 4, 1])
-                        with slider_col_c:
-                            compare_w = max(comp_w, 460)
-                            render_compare_slider(
-                                degraded_pil.resize((compare_w, compare_w), Image.NEAREST),
-                                restored_pil.resize((compare_w, compare_w), Image.NEAREST),
-                                width=compare_w,
-                                height=compare_w,
-                                key=f"comp_{deg}_{seed_val}",
-                                label_left="Ảnh suy thoái",
-                                label_right="DDRM Phục hồi",
-                            )
-
-                            buf = io.BytesIO()
-                            restored_pil.save(buf, format="PNG")
-                            st.download_button(
-                                label="💾 Tải ảnh phục hồi (PNG)",
-                                data=buf.getvalue(),
-                                file_name=f"restored_{deg}_{seed_val}.png",
-                                mime="image/png",
-                                use_container_width=True,
-                                key="ddrm_download_restored_btn",
-                            )
-
-                    except Exception as err:
-                        st.error(f"Đã xảy ra lỗi trong quá trình phục hồi: {err}")
+        render_ddrm_experiment_tab(
+            config=config,
+            model=model,
+            ctx=exp_ctx,
+            extra_ckpt_cfg=exp_extra_cfg,
+            zoom_factor=zoom_factor,
+            render_compare_slider=render_compare_slider,
+        )
 
     # ═════════════════════════════════════════════════════════════════════════
     # TAB 2: SINH ẢNH (DDIM & DDPM)
     # ═════════════════════════════════════════════════════════════════════════
     with tab_generate:
+        if model is None:
+            st.warning(f"⚠️ Chưa nạp được checkpoint diffusion ({diffusion_error}). Vui lòng kiểm tra đường dẫn checkpoint ở Sidebar.")
         gen_c1, gen_c2 = st.columns([1, 1], gap="large")
 
         with gen_c1:
@@ -1542,6 +1268,7 @@ def main():
                 "🚀 Bắt đầu chạy",
                 type="primary",
                 use_container_width=True,
+                disabled=(model is None),
                 key="gen_start_btn",
             )
 
@@ -1813,15 +1540,28 @@ def main():
     with tab_guide:
         st.markdown(
             """
+            ### 🧪 Hướng dẫn sử dụng Tab “Thực nghiệm DDRM”
+
+            Tab **Thực nghiệm DDRM** được thiết kế cho cả việc **tái lập các bảng/hình trong paper DDRM (Kawar et al., NeurIPS 2022)** lẫn các **thí nghiệm mở rộng của nhóm** trên demo khuôn mặt $64 \\times 64$ mặc định:
+
+            - **3 nhãn nguồn rõ ràng (gán theo tổ hợp Tác vụ + Toán tử $H$ + Phương pháp + Cấu hình):**
+              - **Paper · Bảng …**: Bảng 1–2 (SR ×4 trung bình khối & Khử mờ đều 9×9), Bảng 4 (RED theo số bước), Bảng 5–6 (DDRM 20 vs 100 bước), Bảng 7–8 (SR ×4 kernel bicubic & Khử mờ Gaussian bất đẳng hướng). Số liệu gốc chỉ hiện khi khớp đúng bảng, toán tử, mức nhiễu và phương pháp.
+              - **Paper · Hình …**: Các thí nghiệm định tính trong paper (Hình 1, 3, 5, 7, 8, 9, 15). Nhóm tự đo PSNR/SSIM trên dữ liệu chạy thực tế và ghi rõ paper chỉ cung cấp đối chiếu định tính.
+              - **(*) Mở rộng của nhóm**: Các tác vụ/cấu hình mở rộng (`deblur_gauss`, phép đo nén `WalshHadamardCS`, mặt nạ vá ảnh tùy chỉnh/tự vẽ, DDRM 10 bước, ILVR Phụ lục H, DDRM-CC trên Bảng 7–8, sai số vùng mất khi vá ảnh, v.v.).
+            - **Điều kiện chạy thực tế luôn hiển thị tách biệt** (ví dụ: *Khuôn mặt 64 × 64 · checkpoint của nhóm*) để tránh nhầm với điều kiện ImageNet 1K ($256 \\times 256$) trong các bảng gốc của paper.
+            - **Nguyên tắc so sánh công bằng:** Mỗi ảnh chỉ tạo **duy nhất một tensor phép đo $y_0$** rồi truyền nguyên bản cho tất cả phương pháp được chọn (Đối chứng đơn giản, RED-SD, SNIPS, DDRM, Bộ khử nhiễu 1 bước MMSE, ILVR (*), và DDRM-CC / DGP khi nạp đủ checkpoint tương thích).
+
+            ---
+
             ### 📚 So sánh nhanh DDRM, DDIM và DDPM
 
-            | Tiêu chí | 🛠️ DDRM (Restoration) | ⚡ DDIM (Fast Generation) | 🐢 DDPM (Original Generation) |
+            | Tiêu chí | 🧪 DDRM (Restoration) | ⚡ DDIM (Fast Generation) | 🐢 DDPM (Original Generation) |
             | :--- | :--- | :--- | :--- |
-            | **Mục đích** | **Khôi phục ảnh** (sửa mờ, nhiễu, mất góc, tô màu) | **Sinh ảnh mới tốc độ cao** | **Sinh ảnh mới nguyên bản** (Ho et al., 2020) |
-            | **Đầu vào** | Ảnh bị suy thoái $y_0$ | Nhiễu Gaussian $\\mathcal{N}(0, I)$ | Nhiễu Gaussian $\\mathcal{N}(0, I)$ |
-            | **Cơ chế khử nhiễu** | Nghịch đảo toán tử suy thoái bằng SVD trong không gian Diffusion | Quá trình **phi Markov** (Non-Markovian), nhảy bước trực tiếp | Chuỗi **Markov bước đơn** cố định theo hệ số $\\beta_t$ gốc |
-            | **Số bước cần thiết** | **20 bước** | **20 bước** (~0.8 giây) | **1000 bước** (~30 giây; nếu chạy 20 bước ảnh sẽ còn nhiễu) |
-            | **Đầu ra** | Ảnh gốc được tái tạo sắc nét | Khuôn mặt AI mới hoàn chỉnh | Khuôn mặt AI mới (khi chạy đủ $T=1000$) |
+            | **Mục đích** | **Khôi phục ảnh** (SR, khử mờ, vá ảnh, tô màu, khử nhiễu, CS) | **Sinh ảnh mới tốc độ cao** | **Sinh ảnh mới nguyên bản** (Ho et al., 2020) |
+            | **Đầu vào** | Phép đo suy thoái $y_0 = Hx + z$ | Nhiễu Gaussian $\\mathcal{N}(0, I)$ | Nhiễu Gaussian $\\mathcal{N}(0, I)$ |
+            | **Cơ chế khử nhiễu** | Suy luận biến phân trong miền phổ SVD của $H$ | Quá trình **phi Markov** (Non-Markovian), nhảy bước trực tiếp | Chuỗi **Markov bước đơn** cố định theo hệ số $\\beta_t$ gốc |
+            | **Số bước cần thiết** | **20 bước** (hoặc 100 bước theo Bảng 5–6) | **20 bước** | **1000 bước** |
+            | **Đầu ra** | Ảnh phục hồi nhất quán với $y_0$ | Ảnh khuôn mặt AI mới | Ảnh khuôn mặt AI mới (khi chạy đủ $T=1000$) |
             """
         )
 
