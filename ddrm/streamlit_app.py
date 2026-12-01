@@ -1094,22 +1094,22 @@ def main():
         st.markdown("### ⚙️ Cài đặt hệ thống")
         available_devices = get_available_devices()
         device_choice = st.selectbox(
-            "Thiết bị tính toán (Device):",
+            "Thiết bị tính toán (MPS/CUDA chạy nhanh hơn; CPU ổn định nhất):",
             available_devices,
             index=0,
             key="sidebar_device_select",
         )
 
         zoom_label = st.selectbox(
-            "Kích thước hiển thị:",
+            "Độ phóng hiển thị (chỉ phóng to để dễ nhìn, không đổi độ phân giải thật):",
             ["2x (128px)", "4x (256px)", "6x (384px)", "Gốc 1x (64px)"],
             index=1,
             key="sidebar_zoom_select",
         )
         zoom_factor = 4 if "4x" in zoom_label else (2 if "2x" in zoom_label else (6 if "6x" in zoom_label else 1))
 
-        with st.expander("📁 Tệp Checkpoint & Config", expanded=False):
-            ckpt_path = st.text_input("Đường dẫn Model (.pth):", value=default_ckpt, key="sidebar_ckpt_path")
+        with st.expander("📁 Checkpoint Diffusion chính", expanded=False):
+            ckpt_path = st.text_input("Đường dẫn Model (.pth / .pt):", value=default_ckpt, key="sidebar_ckpt_path")
             config_path = st.text_input("Đường dẫn Config (.yml):", value=default_config, key="sidebar_config_path")
 
     # Kiểm tra config (bắt buộc để biết kích thước ảnh)
@@ -1204,7 +1204,7 @@ def main():
             is_only_ddpm = "Chỉ chạy DDPM" in algo_choice
 
             total_samples = st.select_slider(
-                "Số lượng ảnh:",
+                "Số lượng ảnh sinh (tăng → tạo nhiều khuôn mặt cùng lúc nhưng lâu hơn):",
                 options=[1, 2, 4],
                 value=1 if (is_compare or is_only_ddpm) else 4,
                 key="gen_total_samples_slider",
@@ -1216,7 +1216,7 @@ def main():
                 step_c1, step_c2 = st.columns(2)
                 with step_c1:
                     ddim_steps = st.slider(
-                        "Số bước DDIM:",
+                        "Số bước DDIM (tăng → mượt hơn; 20 bước đã nét):",
                         min_value=10,
                         max_value=100,
                         value=20,
@@ -1225,21 +1225,21 @@ def main():
                     )
                 with step_c2:
                     ddpm_steps = st.select_slider(
-                        "Số bước DDPM:",
+                        "Số bước DDPM (cần ~1000 bước mới sạch nhiễu):",
                         options=[10, 20, 50, 100, 200, 500, 1000],
                         value=20,
                         key="cmp_ddpm_steps_slider",
                     )
             elif is_only_ddpm:
                 ddpm_steps = st.select_slider(
-                    "Số bước khử nhiễu DDPM (Timesteps):",
+                    "Số bước DDPM (tăng → bớt nhiễu hơn; chuẩn $T = 1000$):",
                     options=[10, 20, 50, 100, 200, 500, 1000],
                     value=1000,
                     key="single_ddpm_steps_slider",
                 )
             else:
                 ddim_steps = st.slider(
-                    "Số bước khử nhiễu DDIM (Timesteps):",
+                    "Số bước DDIM (tăng → chi tiết mượt hơn nhưng chạy chậm hơn):",
                     min_value=10,
                     max_value=100,
                     value=20,
@@ -1255,7 +1255,7 @@ def main():
                     st.session_state["gen_seed_input"] = int(np.random.randint(0, 999999))
             with col_seed_num:
                 gen_seed = st.number_input(
-                    "Mã số Seed:",
+                    "Mã số Seed (đổi → sinh khuôn mặt khác từ nhiễu mới):",
                     min_value=0,
                     max_value=999999,
                     value=1235,
@@ -1539,29 +1539,28 @@ def main():
     # ═════════════════════════════════════════════════════════════════════════
     with tab_guide:
         st.markdown(
-            """
-            ### 🧪 Hướng dẫn sử dụng Tab “Thực nghiệm DDRM”
+            r"""
+            ### 🧪 Quy trình nhanh trong Tab “Thực nghiệm DDRM”
 
-            Tab **Thực nghiệm DDRM** được thiết kế cho cả việc **tái lập các bảng/hình trong paper DDRM (Kawar et al., NeurIPS 2022)** lẫn các **thí nghiệm mở rộng của nhóm** trên demo khuôn mặt $64 \\times 64$ mặc định:
+            1. **Chọn Preset nhanh** (hoặc tự chọn 1 trong 9 tác vụ ở khung **①**).
+            2. **Chọn ảnh đầu vào** ở khung **②** (xem trước ngay ảnh gốc $x$ và phép đo $y = Hx + z$).
+            3. **Tích chọn các phương pháp “Chạy được”** ở khung **③** rồi bấm **🚀 Chạy đánh giá**.
+            4. Xem bảng PSNR/SSIM, kéo thanh trượt so sánh và tải CSV/JSON/PNG/ZIP ở **📊 Kết quả & Xuất báo cáo**, hoặc mở **🔬 Phân tích toán tử suy giảm H** để soi chi tiết từng pixel và kernel.
 
-            - **3 nhãn nguồn rõ ràng (gán theo tổ hợp Tác vụ + Toán tử $H$ + Phương pháp + Cấu hình):**
-              - **Paper · Bảng …**: Bảng 1–2 (SR ×4 trung bình khối & Khử mờ đều 9×9), Bảng 4 (RED theo số bước), Bảng 5–6 (DDRM 20 vs 100 bước), Bảng 7–8 (SR ×4 kernel bicubic & Khử mờ Gaussian bất đẳng hướng). Số liệu gốc chỉ hiện khi khớp đúng bảng, toán tử, mức nhiễu và phương pháp.
-              - **Paper · Hình …**: Các thí nghiệm định tính trong paper (Hình 1, 3, 5, 7, 8, 9, 15). Nhóm tự đo PSNR/SSIM trên dữ liệu chạy thực tế và ghi rõ paper chỉ cung cấp đối chiếu định tính.
-              - **(*) Mở rộng của nhóm**: Các tác vụ/cấu hình mở rộng (`deblur_gauss`, phép đo nén `WalshHadamardCS`, mặt nạ vá ảnh tùy chỉnh/tự vẽ, DDRM 10 bước, ILVR Phụ lục H, DDRM-CC trên Bảng 7–8, sai số vùng mất khi vá ảnh, v.v.).
-            - **Điều kiện chạy thực tế luôn hiển thị tách biệt** (ví dụ: *Khuôn mặt 64 × 64 · checkpoint của nhóm*) để tránh nhầm với điều kiện ImageNet 1K ($256 \\times 256$) trong các bảng gốc của paper.
-            - **Nguyên tắc so sánh công bằng:** Mỗi ảnh chỉ tạo **duy nhất một tensor phép đo $y_0$** rồi truyền nguyên bản cho tất cả phương pháp được chọn (Đối chứng đơn giản, RED-SD, SNIPS, DDRM, Bộ khử nhiễu 1 bước MMSE, ILVR (*), và DDRM-CC / DGP khi nạp đủ checkpoint tương thích).
+            **Quy ước nhãn nguồn thí nghiệm:**
+            - `Paper · Bảng …`: Cấu hình có mốc định lượng gốc (Bảng 1, 2, 4, 5, 6, 7, 8 — chỉ hiển thị số liệu gốc khi khớp đúng bảng, toán tử, mức nhiễu và phương pháp).
+            - `Paper · Hình …`: Thí nghiệm định tính trong paper (Hình 1, 3, 5, 7, 8, 9, 15 — nhóm tự đo PSNR/SSIM).
+            - `(*) Mở rộng của nhóm`: Tác vụ, mặt nạ, siêu tham số hoặc tổ hợp phương pháp nhóm tự mở rộng thêm.
 
             ---
 
             ### 📚 So sánh nhanh DDRM, DDIM và DDPM
 
-            | Tiêu chí | 🧪 DDRM (Restoration) | ⚡ DDIM (Fast Generation) | 🐢 DDPM (Original Generation) |
+            | Tiêu chí | 🧪 DDRM (Khôi phục ảnh) | ⚡ DDIM (Sinh ảnh nhanh) | 🐢 DDPM (Sinh ảnh gốc) |
             | :--- | :--- | :--- | :--- |
-            | **Mục đích** | **Khôi phục ảnh** (SR, khử mờ, vá ảnh, tô màu, khử nhiễu, CS) | **Sinh ảnh mới tốc độ cao** | **Sinh ảnh mới nguyên bản** (Ho et al., 2020) |
-            | **Đầu vào** | Phép đo suy thoái $y_0 = Hx + z$ | Nhiễu Gaussian $\\mathcal{N}(0, I)$ | Nhiễu Gaussian $\\mathcal{N}(0, I)$ |
-            | **Cơ chế khử nhiễu** | Suy luận biến phân trong miền phổ SVD của $H$ | Quá trình **phi Markov** (Non-Markovian), nhảy bước trực tiếp | Chuỗi **Markov bước đơn** cố định theo hệ số $\\beta_t$ gốc |
-            | **Số bước cần thiết** | **20 bước** (hoặc 100 bước theo Bảng 5–6) | **20 bước** | **1000 bước** |
-            | **Đầu ra** | Ảnh phục hồi nhất quán với $y_0$ | Ảnh khuôn mặt AI mới | Ảnh khuôn mặt AI mới (khi chạy đủ $T=1000$) |
+            | **Đầu vào** | Phép đo $y_0 = Hx + z$ | Nhiễu $\mathcal{N}(0, I)$ | Nhiễu $\mathcal{N}(0, I)$ |
+            | **Cơ chế** | Suy luận biến phân trong miền phổ SVD của $H$ | Phi Markov (nhảy bước trực tiếp) | Chuỗi Markov bước đơn theo $\beta_t$ |
+            | **Số bước** | **20 bước** (hoặc 100 bước) | **20 bước** | **1000 bước** |
             """
         )
 

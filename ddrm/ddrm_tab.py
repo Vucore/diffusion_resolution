@@ -947,10 +947,10 @@ def render_ddrm_experiment_tab(
             )
         with top_r:
             preset_keys = list(EXPERIMENT_PRESETS.keys())
-            p_c1, p_c2 = st.columns([3.1, 1.1])
+            p_c1, p_c2 = st.columns([3.5, 1.0])
             with p_c1:
                 chosen_preset = st.selectbox(
-                    "⚡ Preset nhanh (nạp sẵn tham số chuẩn theo Bảng/Hình paper):",
+                    "⚡ Preset nhanh (nạp sẵn tham số theo Bảng/Hình paper):",
                     preset_keys,
                     format_func=lambda k: EXPERIMENT_PRESETS[k]["label"],
                     index=0,
@@ -959,7 +959,7 @@ def render_ddrm_experiment_tab(
             with p_c2:
                 st.write("")
                 st.write("")
-                if st.button("⚡ Nạp Preset", width="stretch", key="exp_apply_preset_btn"):
+                if st.button("⚡ Nạp", width="stretch", key="exp_apply_preset_btn"):
                     _apply_preset_to_state(chosen_preset)
                     st.rerun()
 
@@ -968,7 +968,7 @@ def render_ddrm_experiment_tab(
 
     with col_left:
         with st.container(border=True):
-            st.markdown("#### ① Chọn tác vụ & tham số suy giảm $H$")
+            st.markdown("#### ① Tác vụ & toán tử $H$")
             task_keys = list(TASK_CATALOG.keys())
             task_id = st.selectbox(
                 "Tác vụ phục hồi (loại hư tổn cần giải ngược):",
@@ -1358,7 +1358,7 @@ def render_ddrm_experiment_tab(
     # ── CARD ②: INPUT IMAGES, SEEDS & LIVE x -> y PREVIEW ────────────────────
     with col_right:
         with st.container(border=True):
-            st.markdown("#### ② Dữ liệu đầu vào & Xem trước $y = Hx + z$")
+            st.markdown("#### ② Ảnh đầu vào & phép đo $y$")
             source_options = ["🖼️ Ảnh mẫu (Test/)", "📁 Tải ảnh lên"]
             if os.path.isdir(degraded_base_dir):
                 source_options.insert(1, "📦 Ảnh hư tổn sẵn")
@@ -1493,6 +1493,7 @@ def render_ddrm_experiment_tab(
                         arr_u = (np.array(im_u) > 127).astype(np.uint8)
                     st.session_state[mask_state_key] = arr_u
                 custom_mask_np = st.session_state[mask_state_key]
+            preview_box = st.container()
 
     if not selected_images:
         st.warning("⚠️ Vui lòng chọn hoặc tải lên ít nhất một ảnh.")
@@ -1516,9 +1517,9 @@ def render_ddrm_experiment_tab(
         simulate=is_simulate,
     )
 
-    # Show crisp x -> y live thumbnail preview inside Card ② (when not showing custom painter)
+    # Show crisp x -> y live thumbnail preview neatly INSIDE Card ②
     if not (task_id == "inpainting" and task_params.get("mask_mode") == "custom_draw"):
-        with col_right:
+        with preview_box:
             pv1, pv2 = st.columns(2)
             with pv1:
                 st.image(primary_pil.resize((148, 148), Image.NEAREST), caption=f"Ảnh gốc $x$ (`{primary_name}`)", width=148)
