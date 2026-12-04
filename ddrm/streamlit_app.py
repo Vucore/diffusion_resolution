@@ -22,7 +22,7 @@ if PROJECT_ROOT not in sys.path:
 from models.diffusion import Model
 from runners.diffusion import Diffusion
 from datasets import data_transform, inverse_data_transform
-from experiment_methods import load_openai_diffusion_and_classifier
+from experiment_methods import load_openai_uncond_diffusion
 from ddrm_tab import render_ddrm_experiment_tab, render_sidebar_experiment_checkpoints
 
 
@@ -79,12 +79,10 @@ def load_model_and_config(config_path, ckpt_path, device_str):
     config = load_config(config_path)
     device = torch.device(device_str)
     if getattr(config.model, "type", "simple") == "openai":
-        model, _ = load_openai_diffusion_and_classifier(
+        model = load_openai_uncond_diffusion(
             image_size=int(config.data.image_size),
             diffusion_ckpt_path=ckpt_path,
             device=device,
-            class_cond=bool(getattr(config.model, "class_cond", False)),
-            classifier_ckpt_path=None,
         )
     else:
         model = Model(config)
@@ -1123,8 +1121,8 @@ def main():
                 config = load_config(config_path)
                 diffusion_error = f"Lỗi nạp checkpoint diffusion: {e}"
 
-    # Bổ sung khu vực cấu hình checkpoint DDRM-CC & DGP ở Sidebar
-    exp_ctx, exp_extra_cfg = render_sidebar_experiment_checkpoints(
+    # Khởi tạo ngữ cảnh thực nghiệm & thông tin checkpoint mở rộng ở Sidebar
+    exp_ctx = render_sidebar_experiment_checkpoints(
         default_ckpt_path=ckpt_path,
         config=config,
         device_choice=device_choice,
@@ -1164,7 +1162,6 @@ def main():
             config=config,
             model=model,
             ctx=exp_ctx,
-            extra_ckpt_cfg=exp_extra_cfg,
             zoom_factor=zoom_factor,
             render_compare_slider=render_compare_slider,
         )

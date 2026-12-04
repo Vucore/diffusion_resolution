@@ -1,9 +1,9 @@
 """
 experiment_methods.py
 ---------------------
-Implements all restoration methods, model loaders (Simple UNet, OpenAI Guided-Diffusion
-Unconditional & Class-Conditional + Classifier Guidance, and GAN priors for DGP),
-and exact image quality metrics (PSNR, Wang-2004 SSIM, inpainting missing-region metrics).
+Implements all unconditional restoration methods, model loaders (Simple UNet, OpenAI
+Guided-Diffusion Unconditional, and GAN priors for DGP), exact image quality metrics
+(PSNR, Wang-2004 valid SSIM, torch-fidelity KID/FID, inpainting missing-region metrics).
 
 Every method consumes the exact same SharedMeasurement (shared y_0, H_funcs, sigma_0)
 to guarantee strictly fair multi-method comparisons.
@@ -269,7 +269,7 @@ def _strip_module_prefix(states: Any) -> Dict[str, torch.Tensor]:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 3. MODEL LOADERS: SIMPLE UNET, OPENAI GUIDED-DIFFUSION (UNCOND & CC), GAN (DGP)
+# 3. MODEL LOADERS: SIMPLE UNET, OPENAI UNCONDITIONAL UNET, GAN PRIOR
 # ─────────────────────────────────────────────────────────────────────────────
 
 def load_simple_diffusion_model(config: Any, ckpt_path: str, device: torch.device) -> nn.Module:
@@ -281,12 +281,12 @@ def load_simple_diffusion_model(config: Any, ckpt_path: str, device: torch.devic
     return model
 
 
-def _openai_model_defaults(image_size: int, class_cond: bool) -> Dict[str, Any]:
-    """Official OpenAI guided-diffusion / DDRM ImageNet 256 & 512 defaults."""
-    if image_size == 512:
+def _openai_uncond_defaults(image_size: int) -> Dict[str, Any]:
+    """Official OpenAI guided-diffusion unconditional UNet defaults."""
+    if image_size in (256, 512):
         return dict(
-            image_size=512,
-            class_cond=class_cond,
+            image_size=image_size,
+            class_cond=False,
             learn_sigma=True,
             num_channels=256,
             num_res_blocks=2,
@@ -302,29 +302,9 @@ def _openai_model_defaults(image_size: int, class_cond: bool) -> Dict[str, Any]:
             use_fp16=False,
             use_new_attention_order=False,
         )
-    if image_size == 256:
-        return dict(
-            image_size=256,
-            class_cond=class_cond,
-            learn_sigma=True,
-            num_channels=256,
-            num_res_blocks=2,
-            channel_mult="",
-            num_heads=4,
-            num_head_channels=64,
-            num_heads_upsample=-1,
-            attention_resolutions="32,16,8",
-            dropout=0.0,
-            use_checkpoint=False,
-            use_scale_shift_norm=True,
-            resblock_updown=True,
-            use_fp16=False,
-            use_new_attention_order=False,
-        )
-    # 64 or 128 guided-diffusion
     return dict(
         image_size=image_size,
-        class_cond=class_cond,
+        class_cond=False,
         learn_sigma=True,
         num_channels=128,
         num_res_blocks=2,
@@ -342,55 +322,20 @@ def _openai_model_defaults(image_size: int, class_cond: bool) -> Dict[str, Any]:
     )
 
 
-def load_openai_diffusion_and_classifier(
+def load_openai_uncond_diffusion(
     image_size: int,
     diffusion_ckpt_path: str,
     device: torch.device,
-    class_cond: bool = True,
-    classifier_ckpt_path: Optional[str] = None,
-    classifier_scale: float = 1.0,
-) -> Tuple[nn.Module, Optional[Callable]]:
-    """
-    Loads OpenAI guided-diffusion UNet (unconditional or class-conditional) and
-    optional time-dependent classifier for DDRM-CC (official ImageNet configuration).
-    """
-    from guided_diffusion.script_util import create_classifier, create_model
+) -> nn.Module:
+    """Loads an unconditional OpenAI guided-diffusion UNet checkpoint."""
+    from guided_diffusion.script_util import create_model
 
-    model_kwargs = _openai_model_defaults(image_size, class_cond=class_cond)
-    model = create_model(**model_kwargs)
+    model = create_model(**_openai_uncond_defaults(image_size))
     states = torch.load(diffusion_ckpt_path, map_location=device, weights_only=False)
     model.load_state_dict(_strip_module_prefix(states), strict=True)
     model.to(device)
     model.eval()
-
-    cls_fn = None
-    if class_cond and classifier_ckpt_path and os.path.isfile(classifier_ckpt_path):
-        classifier = create_classifier(
-            image_size=image_size,
-            classifier_use_fp16=False,
-            classifier_width=128,
-            classifier_depth=2,
-            classifier_attention_resolutions="32,16,8",
-            classifier_use_scale_shift_norm=True,
-            classifier_resblock_updown=True,
-            classifier_pool="attention",
-        )
-        cls_states = torch.load(classifier_ckpt_path, map_location=device, weights_only=False)
-        classifier.load_state_dict(_strip_module_prefix(cls_states), strict=True)
-        classifier.to(device)
-        classifier.eval()
-
-        def cond_fn(x: torch.Tensor, t: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
-            with torch.enable_grad():
-                x_in = x.detach().requires_grad_(True)
-                logits = classifier(x_in, t)
-                log_probs = F.log_softmax(logits, dim=-1)
-                selected = log_probs[range(len(logits)), y.view(-1)]
-                return torch.autograd.grad(selected.sum(), x_in)[0] * float(classifier_scale)
-
-        cls_fn = cond_fn
-
-    return model, cls_fn
+    return model
 
 
 class SimpleDCGANGenerator(nn.Module):
@@ -619,7 +564,7 @@ def run_h_pinv(
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 6. DDRM & DDRM-CC (REUSES EXISTING SAMPLER)
+# 6. DDRM (UNCONDITIONAL — REUSES EXISTING SAMPLER)
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _make_uniform_seq(num_timesteps: int, steps: int) -> List[int]:
@@ -640,13 +585,11 @@ def run_ddrm(
     eta: float = 0.85,
     etaB: float = 1.0,
     seed: int = 1234,
-    cls_fn: Optional[Callable] = None,
-    class_label: Optional[int] = None,
     method_id: str = "ddrm",
     progress_cb: Optional[Callable[[int, int], None]] = None,
     theorem32_schedule: bool = False,
 ) -> MethodResult:
-    """Runs DDRM (unconditional) or DDRM-CC (class-conditional) on shared measurement y_0."""
+    """Runs unconditional DDRM on shared measurement y_0."""
     t0 = time.perf_counter()
     torch.manual_seed(int(seed))
     np.random.seed(int(seed))
@@ -663,10 +606,6 @@ def run_ddrm(
         device=device,
     )
 
-    classes = None
-    if class_label is not None:
-        classes = torch.tensor([int(class_label)], device=device, dtype=torch.long)
-
     with torch.inference_mode():
         xs, _ = efficient_generalized_steps(
             x=x_init,
@@ -679,8 +618,8 @@ def run_ddrm(
             etaB=float(etaB),
             etaA=float(eta),
             etaC=float(eta),
-            cls_fn=cls_fn,
-            classes=classes,
+            cls_fn=None,
+            classes=None,
             progress_cb=progress_cb,
             use_tqdm=False,
             theorem32_schedule=bool(theorem32_schedule),
@@ -699,7 +638,6 @@ def run_ddrm(
             "eta": 1.0 if theorem32_schedule else float(eta),
             "etaB": "Theorem 3.2 adaptive" if theorem32_schedule else float(etaB),
             "theorem32_schedule": bool(theorem32_schedule),
-            "class_label": class_label,
         },
     )
 
@@ -1284,18 +1222,16 @@ def run_ddrm_batch(
     eta: float = 0.85,
     etaB: float = 1.0,
     seed: int = 1234,
-    cls_fn: Optional[Callable] = None,
-    class_label: Optional[int] = None,
     method_id: str = "ddrm",
     progress_cb: Optional[Callable[[int, int], None]] = None,
     theorem32_schedule: bool = False,
 ) -> List[MethodResult]:
-    """Batched DDRM sharing identical H_funcs and sigma_0 across a chunk of images."""
+    """Batched unconditional DDRM sharing identical H_funcs and sigma_0 across a chunk of images."""
     if len(meas_list) == 1:
         return [
             run_ddrm(
                 meas_list[0], model, config, device, timesteps=timesteps, eta=eta, etaB=etaB,
-                seed=seed, cls_fn=cls_fn, class_label=class_label, method_id=method_id,
+                seed=seed, method_id=method_id,
                 progress_cb=progress_cb, theorem32_schedule=theorem32_schedule,
             )
         ]
@@ -1313,7 +1249,6 @@ def run_ddrm_batch(
         b_sz, config.data.channels, config.data.image_size, config.data.image_size, device=device
     )
     y_0_batch = torch.cat([m.y_0 for m in meas_list], dim=0)
-    classes = torch.full((b_sz,), int(class_label), device=device, dtype=torch.long) if class_label is not None else None
 
     with torch.inference_mode():
         xs, _ = efficient_generalized_steps(
@@ -1327,8 +1262,8 @@ def run_ddrm_batch(
             etaB=float(etaB),
             etaA=float(eta),
             etaC=float(eta),
-            cls_fn=cls_fn,
-            classes=classes,
+            cls_fn=None,
+            classes=None,
             progress_cb=progress_cb,
             use_tqdm=False,
             theorem32_schedule=bool(theorem32_schedule),
@@ -1342,7 +1277,6 @@ def run_ddrm_batch(
         "eta": 1.0 if theorem32_schedule else float(eta),
         "etaB": "Theorem 3.2 adaptive" if theorem32_schedule else float(etaB),
         "theorem32_schedule": bool(theorem32_schedule),
-        "class_label": class_label,
         "batch_size": b_sz,
     }
     return [

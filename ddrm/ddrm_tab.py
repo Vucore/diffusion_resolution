@@ -37,7 +37,6 @@ from experiment_methods import (
     compute_inpainting_missing_metrics,
     compute_psnr,
     compute_ssim,
-    load_openai_diffusion_and_classifier,
     run_baseline,
     run_ddrm,
     run_ddrm_batch,
@@ -383,29 +382,7 @@ def _pil_b64(pil_img: Image.Image) -> str:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 2. CACHED MODEL LOADERS FOR OPTIONAL DDRM-CC
-# ─────────────────────────────────────────────────────────────────────────────
-
-@st.cache_resource(show_spinner=False)
-def load_cc_model_cached(
-    image_size: int,
-    cc_ckpt_path: str,
-    classifier_ckpt_path: str,
-    classifier_scale: float,
-    device_str: str,
-):
-    return load_openai_diffusion_and_classifier(
-        image_size=int(image_size),
-        diffusion_ckpt_path=cc_ckpt_path,
-        device=torch.device(device_str),
-        class_cond=True,
-        classifier_ckpt_path=classifier_ckpt_path or None,
-        classifier_scale=float(classifier_scale),
-    )
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# 3. COMPACT BADGE & LEGEND HELPERS
+# 2. COMPACT BADGE & LEGEND HELPERS
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _badge_html(label: str, kind: Optional[str] = None) -> str:
@@ -484,76 +461,15 @@ def render_sidebar_experiment_checkpoints(
     device_choice: str,
     diffusion_ready: bool,
     diffusion_error: str = "",
-) -> Tuple[RuntimeContext, Dict[str, Any]]:
-    """Optional DDRM-CC & DGP checkpoint inputs in Sidebar with concise (...) explanations."""
+) -> RuntimeContext:
+    """Optional external checkpoint status in Sidebar & RuntimeContext builder."""
     with st.sidebar:
-        with st.expander("🎯 DDRM-CC (chỉ ImageNet có nhãn lớp)", expanded=False):
-            st.caption("Không áp dụng cho khuôn mặt vô điều kiện 64×64 (FFHQ/CelebA không có nhãn lớp ImageNet).")
-            cc_ckpt = st.text_input(
-                "Model CC (.pt)",
-                value="",
-                key="exp_cc_ckpt_path",
-                help="Checkpoint guided-diffusion có điều kiện lớp (vd: 256x256_diffusion.pt).",
-            )
-            cc_cls_ckpt = st.text_input(
-                "Classifier (.pt, tùy chọn)",
-                value="",
-                key="exp_cc_cls_path",
-                help="Bộ phân loại dẫn hướng gradient (vd: 256x256_classifier.pt).",
-            )
-            cc_img_size = st.selectbox(
-                "Cỡ ảnh (khớp checkpoint)",
-                [256, 512, 64, 128],
-                index=0,
-                key="exp_cc_img_size",
-            )
-            cc_class_label = st.number_input(
-                "Nhãn lớp (0–999)",
-                min_value=0,
-                max_value=999,
-                value=207,
-                step=1,
-                key="exp_cc_class_id",
-                help="ID lớp ImageNet muốn dẫn hướng phục hồi.",
-            )
-            cc_scale = st.number_input(
-                "Độ mạnh lớp (tăng → bám lớp hơn)",
-                min_value=0.0,
-                max_value=10.0,
-                value=1.0,
-                step=0.25,
-                key="exp_cc_scale",
-                help="Tăng lên ảnh bám sát nhãn lớp hơn nhưng dễ kém tự nhiên.",
-            )
-
         with st.expander("🧬 DGP · GAN (đang tạm khóa)", expanded=False):
             st.caption(
                 "DGP chuẩn (Pan et al., ECCV 2020) yêu cầu checkpoint GAN 64×64 gồm đủ cả Generator G và "
                 "Discriminator D (để tính Discriminator feature matching loss + mở khóa từng tầng). "
                 "Đang tạm khóa để tránh dùng bản MSE-only gây sai lệch so với paper."
             )
-            gan_ckpt = ""
-            gan_arch = "dcgan64"
-            gan_img_size = 64
-            gan_class_id = 207
-
-    cc_ready = False
-    cc_reason = "Cần ckpt có điều kiện lớp + nhãn (cài ở Sidebar)"
-    if cc_ckpt.strip():
-        if not os.path.isfile(cc_ckpt.strip()):
-            cc_reason = f"Không thấy file: {os.path.basename(cc_ckpt.strip())}"
-        else:
-            cc_ready = True
-            cc_reason = "Sẵn sàng"
-
-    gan_ready = False
-    gan_reason = "Cần checkpoint GAN tương thích"
-    if gan_ckpt.strip():
-        if not os.path.isfile(gan_ckpt.strip()):
-            gan_reason = "Cần checkpoint GAN tương thích (không thấy file)"
-        else:
-            gan_ready = True
-            gan_reason = f"GAN {gan_arch}"
 
     image_size = int(config.data.image_size)
     dataset_name = str(getattr(config.data, "dataset", "CelebA_HQ"))
@@ -561,7 +477,7 @@ def render_sidebar_experiment_checkpoints(
     ckpt_base = os.path.basename(default_ckpt_path) if default_ckpt_path else "N/A"
     ckpt_label = f"checkpoint của nhóm ({ckpt_base})" if ckpt_base == "ckpt_708000.pth" else ckpt_base
 
-    ctx = RuntimeContext(
+    return RuntimeContext(
         dataset_label=ds_label,
         image_size=image_size,
         device=device_choice,
@@ -570,25 +486,13 @@ def render_sidebar_experiment_checkpoints(
         diffusion_arch=str(getattr(config.model, "type", "simple")),
         diffusion_ready=diffusion_ready,
         diffusion_reason=diffusion_error,
-        cc_ckpt_path=cc_ckpt.strip(),
-        cc_classifier_path=cc_cls_ckpt.strip(),
-        cc_class_label=int(cc_class_label),
-        cc_image_size=int(cc_img_size),
-        cc_ready=cc_ready,
-        cc_reason=cc_reason,
-        gan_ckpt_path=gan_ckpt.strip(),
-        gan_arch=gan_arch,
-        gan_image_size=int(gan_img_size),
-        gan_class_label=int(gan_class_id) if gan_arch.startswith("biggan") else None,
-        gan_ready=gan_ready,
-        gan_reason=gan_reason,
+        gan_ckpt_path="",
+        gan_arch="dcgan64",
+        gan_image_size=image_size,
+        gan_class_label=None,
+        gan_ready=False,
+        gan_reason="Cần checkpoint GAN 64×64 đủ (G + D)",
     )
-    extra_cfg = {
-        "cc_scale": float(cc_scale),
-        "cc_class_label": int(cc_class_label),
-        "gan_class_label": int(gan_class_id) if gan_arch.startswith("biggan") else None,
-    }
-    return ctx, extra_cfg
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1427,7 +1331,6 @@ def render_ddrm_experiment_tab(
     config: Any,
     model: Any,
     ctx: RuntimeContext,
-    extra_ckpt_cfg: Dict[str, Any],
     zoom_factor: int,
     render_compare_slider: Callable,
 ):
@@ -2169,7 +2072,7 @@ def render_ddrm_experiment_tab(
         with st.expander("⚙️ Chỉnh siêu tham số thuật toán (mặc định theo paper)", expanded=False):
             hp1, hp2, hp3, hp4 = st.columns(4)
             with hp1:
-                st.markdown("**DDRM / DDRM-CC**")
+                st.markdown("**DDRM**")
                 ddrm_steps = st.selectbox(
                     "Số bước (tăng → sát hơn, chậm hơn)",
                     [20, 100, 10, 50],
@@ -2436,17 +2339,6 @@ def render_ddrm_experiment_tab(
                         "is_color_variant": False,
                     })
 
-        cc_model, cc_cls_fn = None, None
-        if any(item["method_id"] == "ddrm_cc" for item in exec_plan):
-            with st.spinner("Đang nạp mô hình DDRM-CC..."):
-                cc_model, cc_cls_fn = load_cc_model_cached(
-                    ctx.cc_image_size,
-                    ctx.cc_ckpt_path,
-                    ctx.cc_classifier_path,
-                    extra_ckpt_cfg["cc_scale"],
-                    ctx.device,
-                )
-
         pbar = st.progress(0.0)
         status_box = st.empty()
         n_total_imgs = len(selected_items)
@@ -2557,15 +2449,6 @@ def render_ddrm_experiment_tab(
                                 theorem32_schedule=bool(ddrm_theorem32),
                             )
                             used_ckpt = os.path.basename(ctx.diffusion_ckpt_path)
-                        elif mid == "ddrm_cc":
-                            mres_list = run_ddrm_batch(
-                                chunk_meas, cc_model, config, device,
-                                timesteps=job["ddrm_steps"], eta=float(ddrm_eta), etaB=float(ddrm_etaB),
-                                seed=job_seed, cls_fn=cc_cls_fn, class_label=ctx.cc_class_label,
-                                method_id="ddrm_cc", progress_cb=_cb,
-                                theorem32_schedule=bool(ddrm_theorem32),
-                            )
-                            used_ckpt = os.path.basename(ctx.cc_ckpt_path)
                         elif mid == "red_sd":
                             mres_list = run_red_sd_batch(
                                 chunk_meas, model, config, device,
@@ -2707,7 +2590,6 @@ def render_ddrm_experiment_tab(
                 "center_crop_square": bool(center_crop_square),
                 "device": ctx.device,
                 "diffusion_checkpoint": ctx.diffusion_ckpt_path,
-                "cc_checkpoint": ctx.cc_ckpt_path or None,
                 "gan_checkpoint": ctx.gan_ckpt_path or None,
                 "task_id": task_id,
                 "task_name": t_info["name"],
