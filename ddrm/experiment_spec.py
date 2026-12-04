@@ -141,6 +141,8 @@ PAPER_TABLE_METRICS: Dict[Tuple[str, str, str], Dict[str, Any]] = {
     ("Bảng 8", "deblur_aniso", "red_sd"): {"psnr": 11.97, "ssim": 0.10, "kid": 130.30, "nfes": 500},
     ("Bảng 8", "deblur_aniso", "snips"): {"psnr": 17.49, "ssim": 0.20, "kid": 48.37, "nfes": 1000},
     ("Bảng 8", "deblur_aniso", "ddrm"): {"psnr": 26.95, "ssim": 0.73, "kid": 10.34, "nfes": 20},
+    # ── Appendix D.5: Direct pseudo-inverse H†y on noiseless uniform 9x9 deblurring (ImageNet 1K) ──
+    ("Phụ lục D.5", "deblur_uni", "h_pinv"): {"psnr": 32.41, "ssim": None, "kid": None, "nfes": 0},
 }
 
 TABLE_BENCHMARK_CONDITIONS: Dict[str, str] = {
@@ -153,6 +155,26 @@ TABLE_BENCHMARK_CONDITIONS: Dict[str, str] = {
     "Bảng 6": "ImageNet 50K (256×256), σ_y = 0.05 (so 20 vs 100 bước)",
     "Bảng 7": "ImageNet 1K (256×256), σ_y = 0 (không nhiễu)",
     "Bảng 8": "ImageNet 1K (256×256), σ_y = 0.05",
+    "Phụ lục D.5": "ImageNet 1K (256×256), σ_y = 0 (nghịch đảo giả H†y, tr. 18)",
+}
+
+# Exact Appendix E Table 3 reference grids (Uniform 9x9 deblurring, sigma_y=0.05, ImageNet 1K 256x256, 20 steps)
+PAPER_TABLE3_ABLATION: Dict[str, Any] = {
+    "etas": [0.7, 0.8, 0.9, 1.0],
+    "etaBs": [0.7, 0.8, 0.9, 1.0],
+    "condition": "ImageNet 1K (256×256), Khử mờ đều 9×9, σ_y = 0.05, DDRM 20 bước (Bảng 3, tr. 19)",
+    "psnr": {
+        0.7: {0.7: 25.16, 0.8: 25.19, 0.9: 25.20, 1.0: 25.20},
+        0.8: {0.7: 25.17, 0.8: 25.23, 0.9: 25.27, 1.0: 25.29},
+        0.9: {0.7: 25.07, 0.8: 25.18, 0.9: 25.26, 1.0: 25.32},
+        1.0: {0.7: 24.54, 0.8: 25.75, 0.9: 24.91, 1.0: 25.04},
+    },
+    "kid": {
+        0.7: {0.7: 16.27, 0.8: 14.30, 0.9: 12.76, 1.0: 11.65},
+        0.8: {0.7: 21.07, 0.8: 19.07, 0.9: 17.37, 1.0: 15.98},
+        0.9: {0.7: 27.85, 0.8: 25.64, 0.9: 23.81, 1.0: 22.40},
+        1.0: {0.7: 45.10, 0.8: 42.50, 0.9: 40.10, 1.0: 37.84},
+    },
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -307,8 +329,50 @@ EXPERIMENT_PRESETS: Dict[str, Dict[str, Any]] = {
         "ddrm_steps": 20,
         "red_steps": 500,
         "snips_steps": 1000,
-        "recommended_methods": ["baseline", "red_sd", "ddrm"],
+        "recommended_methods": ["baseline", "h_pinv", "red_sd", "ddrm"],
         "source_hint": "Paper · Bảng 2",
+    },
+    "table3_eta_ablation": {
+        "label": "Bảng 3 · Khử mờ 9×9 (σ=0.05 · Ablation η × η_b)",
+        "task_id": "deblur_uni",
+        "task_params": {"kernel_size": 9, "boundary": "zero", "zero_threshold": 0.03, "sigma_y": 0.05},
+        "ddrm_steps": 20,
+        "red_steps": 500,
+        "snips_steps": 1000,
+        "recommended_methods": ["baseline", "ddrm"],
+        "source_hint": "Paper · Bảng 3",
+    },
+    "table4_red_ablation": {
+        "label": "Bảng 4 · Khử mờ 9×9 (sạch · Quét bước RED-SD)",
+        "task_id": "deblur_uni",
+        "task_params": {"kernel_size": 9, "boundary": "zero", "zero_threshold": 0.03, "sigma_y": 0.0},
+        "ddrm_steps": 20,
+        "red_steps": 100,
+        "snips_steps": 1000,
+        "recommended_methods": ["baseline", "h_pinv", "red_sd", "ddrm"],
+        "source_hint": "Paper · Bảng 4",
+    },
+    "table5_sr4_steps": {
+        "label": "Bảng 5 · SR ×4 khối (σ=0.05 · DDRM 20 vs 100 bước)",
+        "task_id": "sr_block",
+        "task_params": {"factor": 4, "sigma_y": 0.05},
+        "ddrm_steps": 20,
+        "compare_ddrm_alt": "Thêm DDRM-100 (Bảng 5–6)",
+        "red_steps": 100,
+        "snips_steps": 1000,
+        "recommended_methods": ["baseline", "ddrm"],
+        "source_hint": "Paper · Bảng 5",
+    },
+    "table6_deblur_steps": {
+        "label": "Bảng 6 · Khử mờ 9×9 (σ=0.05 · DDRM 20 vs 100 bước)",
+        "task_id": "deblur_uni",
+        "task_params": {"kernel_size": 9, "boundary": "zero", "zero_threshold": 0.03, "sigma_y": 0.05},
+        "ddrm_steps": 20,
+        "compare_ddrm_alt": "Thêm DDRM-100 (Bảng 5–6)",
+        "red_steps": 500,
+        "snips_steps": 1000,
+        "recommended_methods": ["baseline", "ddrm"],
+        "source_hint": "Paper · Bảng 6",
     },
     "table7_sr4_bicubic": {
         "label": "Bảng 7 · SR ×4 bicubic (sạch)",
@@ -404,6 +468,36 @@ EXPERIMENT_PRESETS: Dict[str, Dict[str, Any]] = {
         "recommended_methods": ["baseline", "ddrm"],
         "source_hint": "Paper · Hình 1, 3",
     },
+    "fig7_9_sr8": {
+        "label": "Hình 7/9 · SR ×8 khối (σ=0.1 · khuôn mặt)",
+        "task_id": "sr_block",
+        "task_params": {"factor": 8, "sigma_y": 0.1},
+        "ddrm_steps": 20,
+        "red_steps": 100,
+        "snips_steps": 1000,
+        "recommended_methods": ["baseline", "ddrm"],
+        "source_hint": "Paper · Hình 7, 9",
+    },
+    "fig7_9_sr16": {
+        "label": "Hình 7/9 · SR ×16 khối (σ=0.1 · khuôn mặt)",
+        "task_id": "sr_block",
+        "task_params": {"factor": 16, "sigma_y": 0.1},
+        "ddrm_steps": 20,
+        "red_steps": 100,
+        "snips_steps": 1000,
+        "recommended_methods": ["baseline", "ddrm"],
+        "source_hint": "Paper · Hình 7, 9",
+    },
+    "fig6_8_9_deblur01": {
+        "label": "Hình 6/8/9 · Khử mờ đều 9×9 (σ=0.1 · khuôn mặt)",
+        "task_id": "deblur_uni",
+        "task_params": {"kernel_size": 9, "boundary": "zero", "zero_threshold": 0.03, "sigma_y": 0.1},
+        "ddrm_steps": 20,
+        "red_steps": 500,
+        "snips_steps": 1000,
+        "recommended_methods": ["baseline", "h_pinv", "ddrm"],
+        "source_hint": "Paper · Hình 6, 8, 9",
+    },
     "ext_deblur_gauss": {
         "label": "(*) Khử mờ Gaussian đẳng hướng",
         "task_id": "deblur_gauss",
@@ -449,6 +543,15 @@ METHOD_CATALOG: Dict[str, Dict[str, Any]] = {
             "cs",
         },
         "desc": "Bicubic phóng ảnh (SR), chính ảnh mờ (khử mờ), chính ảnh nhiễu (khử nhiễu), nội suy vùng mất (* vá ảnh), ảnh xám (* tô màu), H†y (* CS).",
+    },
+    "h_pinv": {
+        "name": "Nghịch đảo giả H†y (Phụ lục D.5)",
+        "short": "H†y (0 NFE)",
+        "needs_diffusion": False,
+        "needs_cc": False,
+        "needs_gan": False,
+        "supported_tasks": {"deblur_uni", "deblur_aniso", "deblur_gauss"},
+        "desc": "Phép nghịch đảo giả trực tiếp H†y (0 NFEs, Phụ lục D.5 tr. 18): đạt 32.41 dB trên mờ sạch nhưng khuếch đại nhiễu mạnh và sụp đổ khi có nhiễu đo.",
     },
     "mmse_1step": {
         "name": "MMSE 1 bước (Hình 15)",
@@ -535,13 +638,22 @@ METHOD_CATALOG: Dict[str, Dict[str, Any]] = {
         "desc": "Biến thể DDRM dùng mạng diffusion có điều kiện lớp (ImageNet guided-diffusion) + classifier guidance theo nhãn lớp hợp lệ (0–999).",
     },
     "ilvr": {
-        "name": "ILVR (Phụ lục H · (*))",
-        "short": "ILVR (*)",
+        "name": "ILVR (Phụ lục H)",
+        "short": "ILVR",
         "needs_diffusion": True,
         "needs_cc": False,
         "needs_gan": False,
-        "supported_tasks": {"sr_block", "sr_bicubic"},
-        "desc": "Iterative Latent Variable Refinement — Phụ lục H chứng minh tương đương DDRM khi η = η_b = 1, σ_y = 0 (không xử lý nhiễu đo).",
+        "supported_tasks": {
+            "sr_block",
+            "sr_bicubic",
+            "deblur_uni",
+            "deblur_aniso",
+            "deblur_gauss",
+            "inpainting",
+            "color",
+            "cs",
+        },
+        "desc": "Iterative Latent Variable Refinement (Choi et al., 2021; 250 bước gốc hoặc 20 bước theo Phụ lục H). Tương đương DDRM khi η = η_b = 1, σ_y = 0 (không xử lý nhiễu đo).",
     },
 }
 
@@ -677,17 +789,27 @@ def get_ordered_methods_for_task(task_id: str, include_extensions: bool = True) 
     """
     Section 4: Determine the ordered candidate methods presented when user selects a task.
     """
-    if task_id in ("sr_block", "deblur_uni"):
-        methods = ["baseline", "dgp", "red_sd", "snips", "ddrm", "ddrm_cc"]
-        if include_extensions and task_id == "sr_block":
-            methods.append("ilvr")
-        return methods
-    if task_id in ("sr_bicubic", "deblur_aniso"):
-        methods = ["baseline", "dgp", "red_sd", "snips", "ddrm"]
+    if task_id == "sr_block":
+        methods = ["baseline", "red_sd", "snips", "ddrm", "dgp", "ddrm_cc"]
         if include_extensions:
+            methods.insert(4, "ilvr")
+        return methods
+    if task_id == "deblur_uni":
+        methods = ["baseline", "h_pinv", "red_sd", "snips", "ddrm", "dgp", "ddrm_cc"]
+        if include_extensions:
+            methods.insert(5, "ilvr")
+        return methods
+    if task_id == "sr_bicubic":
+        methods = ["baseline", "red_sd", "snips", "ddrm", "dgp"]
+        if include_extensions:
+            methods.insert(4, "ilvr")
             methods.append("ddrm_cc")
-            if task_id == "sr_bicubic":
-                methods.append("ilvr")
+        return methods
+    if task_id == "deblur_aniso":
+        methods = ["baseline", "h_pinv", "red_sd", "snips", "ddrm", "dgp"]
+        if include_extensions:
+            methods.insert(5, "ilvr")
+            methods.append("ddrm_cc")
         return methods
     if task_id == "deno":
         methods = ["baseline", "mmse_1step", "ddrm"]
@@ -695,24 +817,24 @@ def get_ordered_methods_for_task(task_id: str, include_extensions: bool = True) 
             methods.extend(["snips", "ddrm_cc", "red_sd", "dgp"])
         return methods
     if task_id == "deblur_gauss":
-        methods = ["baseline", "red_sd", "snips", "ddrm"]
+        methods = ["baseline", "h_pinv", "red_sd", "snips", "ddrm"]
         if include_extensions:
-            methods.extend(["ddrm_cc", "dgp"])
+            methods.extend(["ilvr", "ddrm_cc", "dgp"])
         return methods
     if task_id == "inpainting":
         methods = ["baseline", "ddrm", "snips"]
         if include_extensions:
-            methods.extend(["ddrm_cc", "dgp", "red_sd", "mmse_1step"])
+            methods.extend(["ilvr", "ddrm_cc", "dgp", "red_sd", "mmse_1step"])
         return methods
     if task_id == "color":
         methods = ["baseline", "ddrm", "snips"]
         if include_extensions:
-            methods.extend(["ddrm_cc", "dgp", "red_sd", "mmse_1step"])
+            methods.extend(["ilvr", "ddrm_cc", "dgp", "red_sd", "mmse_1step"])
         return methods
     # cs
     methods = ["baseline", "ddrm", "snips"]
     if include_extensions:
-        methods.extend(["ddrm_cc", "red_sd", "dgp", "mmse_1step"])
+        methods.extend(["ilvr", "ddrm_cc", "red_sd", "dgp", "mmse_1step"])
     return methods
 
 
@@ -750,11 +872,14 @@ def evaluate_combination(
 
     # 1. Determine display name
     display_name = m_meta["name"]
+    use_th32 = bool(method_params.get("ddrm_theorem32", False))
     if method_id == "baseline":
         display_name = _baseline_display_name(task_id, task_params)
+    elif method_id == "h_pinv":
+        display_name = "Nghịch đảo giả H†y (0 NFEs)"
     elif method_id == "ddrm":
         steps = int(method_params.get("ddrm_steps", 20))
-        display_name = f"DDRM ({steps} bước)"
+        display_name = f"DDRM ({steps} bước · ĐL 3.2)" if use_th32 else f"DDRM ({steps} bước)"
     elif method_id == "ddrm_cc":
         steps = int(method_params.get("ddrm_steps", 20))
         display_name = f"DDRM-CC ({steps} bước)"
@@ -769,7 +894,8 @@ def evaluate_combination(
         display_name = f"DGP ({d_steps} NFEs)"
     elif method_id == "ilvr":
         i_steps = int(method_params.get("ilvr_steps", 20))
-        display_name = f"ILVR ({i_steps} bước) (*)"
+        suffix = "gốc" if i_steps == 250 else "Phụ lục H"
+        display_name = f"ILVR ({i_steps} bước · {suffix})"
 
     # 2. Determine operator compatibility & checkpoint status
     if task_id not in m_meta["supported_tasks"]:
@@ -778,8 +904,10 @@ def evaluate_combination(
             status_reason = "Chỉ dùng cho Khử nhiễu (H = I)"
         elif method_id == "red_sd":
             status_reason = "Chỉ hỗ trợ SR & Khử mờ"
+        elif method_id == "h_pinv":
+            status_reason = "Chỉ áp dụng cho Khử mờ (Phụ lục D.5)"
         elif method_id == "ilvr":
-            status_reason = "Chỉ hỗ trợ Siêu phân giải"
+            status_reason = "Không áp dụng cho Khử nhiễu thuần (H = I)"
         elif method_id == "dgp":
             if task_id == "deno":
                 status_reason = "Không áp dụng cho Khử nhiễu"
@@ -791,19 +919,16 @@ def evaluate_combination(
             status_reason = "Chưa tích hợp cho toán tử này"
         ckpt_req = "Không áp dụng"
     elif m_meta["needs_gan"]:
-        ckpt_req = "Cần checkpoint GAN tương thích"
-        if ctx.gan_ready:
-            if ctx.gan_image_size != ctx.image_size:
-                status = STATUS_MISSING_CKPT
-                status_reason = f"Cần checkpoint GAN tương thích {ctx.image_size}×{ctx.image_size}"
-            else:
-                status = STATUS_RUNNABLE
-                status_reason = f"GAN {ctx.gan_arch}"
-        else:
-            status = STATUS_MISSING_CKPT
-            status_reason = ctx.gan_reason or "Cần checkpoint GAN tương thích"
+        # Strict fidelity guardrail: faithful DGP requires BOTH Generator G + Discriminator D feature loss
+        # and progressive layer-wise unfreezing. Do not run MSE-only approximation as Table 1/2/7/8 DGP.
+        ckpt_req = f"Cần checkpoint GAN {ctx.image_size}×{ctx.image_size} gồm đủ (G + D) & Discriminator loss"
+        status = STATUS_MISSING_CKPT
+        status_reason = (
+            f"Tạm khóa để tránh sai lệch: cần checkpoint GAN {ctx.image_size}×{ctx.image_size} "
+            "đủ (G + D) + Discriminator feature loss (không dùng bản MSE-only)"
+        )
     elif m_meta["needs_cc"]:
-        ckpt_req = "Cần checkpoint có điều kiện lớp + nhãn"
+        ckpt_req = "Cần checkpoint có điều kiện lớp + nhãn (ImageNet)"
         if ctx.cc_ready:
             if ctx.cc_class_label is None or not (0 <= int(ctx.cc_class_label) <= 999):
                 status = STATUS_MISSING_CKPT
@@ -816,13 +941,16 @@ def evaluate_combination(
                 status_reason = f"Lớp #{ctx.cc_class_label}"
         else:
             status = STATUS_MISSING_CKPT
-            status_reason = "Cần ckpt có điều kiện lớp + nhãn (cài ở Sidebar)"
+            if ctx.image_size == 64:
+                status_reason = "Không áp dụng cho khuôn mặt vô điều kiện 64×64 (paper chỉ dùng trên ImageNet có nhãn lớp)"
+            else:
+                status_reason = "Cần ckpt có điều kiện lớp + nhãn (cài ở Sidebar)"
     elif m_meta["needs_diffusion"]:
         ckpt_req = f"Checkpoint diffusion {ctx.image_size}×{ctx.image_size}"
         if ctx.diffusion_ready:
             if method_id == "ilvr" and sigma_y > 0:
                 status = STATUS_RUNNABLE
-                status_reason = "Không khử nhiễu đo"
+                status_reason = "Giả định σ_y = 0 (không khử nhiễu đo)"
             else:
                 status = STATUS_RUNNABLE
                 status_reason = "Sẵn sàng"
@@ -847,7 +975,7 @@ def evaluate_combination(
     ddrm_steps = int(method_params.get("ddrm_steps", 20))
     ddrm_eta = float(method_params.get("ddrm_eta", 0.85))
     ddrm_etaB = float(method_params.get("ddrm_etaB", 1.0))
-    is_ddrm_paper_eta = _is_close(ddrm_eta, 0.85, 1e-3) and _is_close(ddrm_etaB, 1.0, 1e-3)
+    is_ddrm_paper_eta = (not use_th32) and _is_close(ddrm_eta, 0.85, 1e-3) and _is_close(ddrm_etaB, 1.0, 1e-3)
 
     red_steps = int(method_params.get("red_steps", 100 if task_id.startswith("sr") else 500))
     red_lam = float(method_params.get("red_lambda", 500.0))
@@ -856,8 +984,29 @@ def evaluate_combination(
     snips_c = float(method_params.get("snips_c", 0.67))
     dgp_steps = int(method_params.get("dgp_steps", 1500))
 
+    # Special paper references independent of table grids
+    if method_id == "h_pinv" and task_id == "deblur_uni" and task_source_label == "Paper · Bảng 1":
+        source_label = "Paper · Phụ lục D.5"
+        source_kind = "paper_table"
+        paper_ref = PAPER_TABLE_METRICS[("Phụ lục D.5", "deblur_uni", "h_pinv")]
+        paper_ref_table = "Phụ lục D.5"
+    elif method_id == "h_pinv" and task_id == "deblur_uni" and sigma_y > 0:
+        source_label = "Paper · Phụ lục D.5"
+        source_kind = "paper_figure"
+        qualitative_only_note = "Phụ lục D.5 (tr. 18): khi có nhiễu đo, H†y khuếch đại nhiễu mạnh và không cho đầu ra hợp lệ."
+    elif method_id == "ddrm" and use_th32:
+        source_label = "Paper · Định lý 3.2"
+        source_kind = "paper_figure"
+        qualitative_only_note = "Lịch lý thuyết Định lý 3.2 (η=1, η_b(t, s_i) = 2σ_t²/(σ_t² + σ_y²/s_i²)) giúp ELBO DDRM tương đương DDPM/DDIM."
+    elif method_id == "ilvr":
+        i_steps = int(method_params.get("ilvr_steps", 20))
+        if _is_close(sigma_y, 0.0) and i_steps in (20, 250):
+            source_label = "Paper · Phụ lục H"
+            source_kind = "paper_figure"
+            qualitative_only_note = "Phụ lục H (tr. 21–22): trên bài toán không nhiễu, ILVR tương đương DDRM với η=η_b=1, σ_y=0."
+
     # Case A: Tables 1 & 2 (SR x4 block-average OR Uniform 9x9 zero-padded ZERO=0.03)
-    if task_id in ("sr_block", "deblur_uni") and task_source_label in ("Paper · Bảng 1", "Paper · Bảng 2"):
+    if source_label == LABEL_EXT and task_id in ("sr_block", "deblur_uni") and task_source_label in ("Paper · Bảng 1", "Paper · Bảng 2"):
         tbl = "Bảng 1" if task_source_label == "Paper · Bảng 1" else "Bảng 2"
         if method_id == "baseline":
             source_label = f"Paper · {tbl}"
@@ -978,7 +1127,9 @@ def evaluate_combination(
     if status == STATUS_RUNNABLE:
         if task_id == "deno":
             default_checked = method_id in ("baseline", "mmse_1step", "ddrm")
-        elif task_id in ("sr_block", "sr_bicubic", "deblur_uni", "deblur_aniso", "deblur_gauss"):
+        elif task_id in ("deblur_uni", "deblur_aniso", "deblur_gauss"):
+            default_checked = method_id in ("baseline", "h_pinv", "red_sd", "ddrm")
+        elif task_id in ("sr_block", "sr_bicubic"):
             default_checked = method_id in ("baseline", "red_sd", "ddrm")
         else:
             default_checked = method_id in ("baseline", "ddrm")
@@ -1337,10 +1488,12 @@ def create_shared_measurement(
     measurement_seed: int = 1234,
     custom_mask: Optional[np.ndarray] = None,
     simulate: bool = True,
+    precomputed_operator: Optional[Tuple[H_functions, Dict[str, Any]]] = None,
 ) -> SharedMeasurement:
     """
     Creates EXACTLY ONE measurement y_0 for an image & degradation condition.
     All evaluated methods must consume this same SharedMeasurement.y_0 tensor.
+    Pass `precomputed_operator=(H_funcs, op_meta)` to reuse SVD across large datasets.
     """
     channels = config.data.channels
     image_size = config.data.image_size
@@ -1349,14 +1502,17 @@ def create_shared_measurement(
         clean_01 = clean_01.unsqueeze(0)
     clean_m11 = data_transform(config, clean_01)
 
-    H_funcs, op_meta = build_task_operator(
-        task_id=task_id,
-        task_params=task_params,
-        channels=channels,
-        image_size=image_size,
-        device=device,
-        custom_mask=custom_mask,
-    )
+    if precomputed_operator is not None:
+        H_funcs, op_meta = precomputed_operator
+    else:
+        H_funcs, op_meta = build_task_operator(
+            task_id=task_id,
+            task_params=task_params,
+            channels=channels,
+            image_size=image_size,
+            device=device,
+            custom_mask=custom_mask,
+        )
 
     sigma_y_01 = float(task_params.get("sigma_y", 0.0))
     sigma_0_m11 = 2.0 * sigma_y_01

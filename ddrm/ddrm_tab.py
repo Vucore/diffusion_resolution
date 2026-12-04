@@ -17,8 +17,10 @@ import datetime
 import io
 import json
 import os
+import tempfile
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+import altair as alt
 import numpy as np
 import pandas as pd
 import streamlit as st
@@ -27,22 +29,34 @@ import torchvision.transforms as transforms
 from PIL import Image
 
 from experiment_methods import (
+    MIN_IMAGES_FOR_FID,
+    MIN_IMAGES_FOR_KID,
+    RECOMMENDED_IMAGES_FOR_FID,
+    _save_tensor01_png,
+    compute_distribution_metrics_from_dirs,
     compute_inpainting_missing_metrics,
     compute_psnr,
     compute_ssim,
     load_openai_diffusion_and_classifier,
     run_baseline,
     run_ddrm,
+    run_ddrm_batch,
     run_dgp,
+    run_h_pinv,
     run_ilvr,
+    run_ilvr_batch,
     run_mmse_1step,
+    run_mmse_1step_batch,
     run_red_sd,
+    run_red_sd_batch,
     run_snips,
+    run_snips_batch,
 )
 from experiment_spec import (
     EXPERIMENT_PRESETS,
     LABEL_EXT,
     METHOD_CATALOG,
+    PAPER_TABLE3_ABLATION,
     PROVENANCE_LEGEND,
     STATUS_MISSING_CKPT,
     STATUS_RUNNABLE,
@@ -50,6 +64,7 @@ from experiment_spec import (
     TASK_CATALOG,
     RuntimeContext,
     SharedMeasurement,
+    build_task_operator,
     create_shared_measurement,
     evaluate_combination,
     get_ordered_methods_for_task,
@@ -57,6 +72,7 @@ from experiment_spec import (
 )
 from h_visualizer import (
     build_comparison_figure_png,
+    build_diversity_figure_png,
     build_per_image_dataframe,
     build_report_zip_bytes,
     build_task_summary_dataframe,
@@ -471,7 +487,8 @@ def render_sidebar_experiment_checkpoints(
 ) -> Tuple[RuntimeContext, Dict[str, Any]]:
     """Optional DDRM-CC & DGP checkpoint inputs in Sidebar with concise (...) explanations."""
     with st.sidebar:
-        with st.expander("🎯 DDRM-CC (tùy chọn)", expanded=False):
+        with st.expander("🎯 DDRM-CC (chỉ ImageNet có nhãn lớp)", expanded=False):
+            st.caption("Không áp dụng cho khuôn mặt vô điều kiện 64×64 (FFHQ/CelebA không có nhãn lớp ImageNet).")
             cc_ckpt = st.text_input(
                 "Model CC (.pt)",
                 value="",
@@ -509,34 +526,16 @@ def render_sidebar_experiment_checkpoints(
                 help="Tăng lên ảnh bám sát nhãn lớp hơn nhưng dễ kém tự nhiên.",
             )
 
-        with st.expander("🧬 DGP · GAN (tùy chọn)", expanded=False):
-            gan_ckpt = st.text_input(
-                "Checkpoint GAN (.pt/.pth)",
-                value="",
-                key="exp_gan_ckpt_path",
-                help="Cần checkpoint GAN riêng (BigGAN ImageNet hoặc DCGAN khuôn mặt 64×64).",
+        with st.expander("🧬 DGP · GAN (đang tạm khóa)", expanded=False):
+            st.caption(
+                "DGP chuẩn (Pan et al., ECCV 2020) yêu cầu checkpoint GAN 64×64 gồm đủ cả Generator G và "
+                "Discriminator D (để tính Discriminator feature matching loss + mở khóa từng tầng). "
+                "Đang tạm khóa để tránh dùng bản MSE-only gây sai lệch so với paper."
             )
-            gan_arch = st.selectbox(
-                "Kiến trúc GAN",
-                ["biggan256", "biggan128", "dcgan64", "torchscript"],
-                format_func=lambda a: {
-                    "biggan256": "BigGAN 256×256",
-                    "biggan128": "BigGAN 128×128",
-                    "dcgan64": "DCGAN 64×64 (mặt)",
-                    "torchscript": "TorchScript (.pt)",
-                }[a],
-                index=2,
-                key="exp_gan_arch",
-            )
-            gan_img_size = st.selectbox("Cỡ ảnh GAN", [64, 128, 256], index=0, key="exp_gan_img_size")
-            gan_class_id = st.number_input(
-                "Nhãn lớp BigGAN (0–999)",
-                min_value=0,
-                max_value=999,
-                value=207,
-                step=1,
-                key="exp_gan_class_id",
-            )
+            gan_ckpt = ""
+            gan_arch = "dcgan64"
+            gan_img_size = 64
+            gan_class_id = 207
 
     cc_ready = False
     cc_reason = "Cần ckpt có điều kiện lớp + nhãn (cài ở Sidebar)"
@@ -596,6 +595,19 @@ def render_sidebar_experiment_checkpoints(
 # 5. PRESET LOADER & INTERACTIVE H VISUALIZER
 # ─────────────────────────────────────────────────────────────────────────────
 
+def _load_pil_face(source: Any, image_size: int, center_crop_square: bool = False) -> Image.Image:
+    """Opens a path or PIL Image as RGB, optionally center-cropping to square before bicubic resize."""
+    im = source.convert("RGB") if isinstance(source, Image.Image) else Image.open(source).convert("RGB")
+    if center_crop_square and im.width != im.height:
+        side = min(im.width, im.height)
+        left = (im.width - side) // 2
+        top = (im.height - side) // 2
+        im = im.crop((left, top, left + side, top + side))
+    if im.size != (image_size, image_size):
+        im = im.resize((image_size, image_size), Image.BICUBIC)
+    return im
+
+
 def _apply_preset_to_state(preset_key: str):
     p = EXPERIMENT_PRESETS[preset_key]
     prefixes_to_clear = (
@@ -613,11 +625,14 @@ def _apply_preset_to_state(preset_key: str):
         "exp_ddrm_steps_ui",
         "exp_ddrm_eta_ui",
         "exp_ddrm_etaB_ui",
+        "exp_ddrm_th32_ui",
+        "exp_ddrm_alt_steps",
         "exp_red_steps_ui_",
         "exp_red_lam_ui",
         "exp_snips_steps_ui",
         "exp_snips_tau_ui",
         "exp_snips_c_ui",
+        "exp_ilvr_steps_ui",
         "exp_chk_",
     )
     for k in list(st.session_state.keys()):
@@ -652,6 +667,8 @@ def _apply_preset_to_state(preset_key: str):
     st.session_state["exp_ddrm_steps"] = int(p.get("ddrm_steps", 20))
     st.session_state["exp_red_steps"] = int(p.get("red_steps", 100))
     st.session_state["exp_snips_steps"] = int(p.get("snips_steps", 1000))
+    if "compare_ddrm_alt" in p:
+        st.session_state["exp_ddrm_alt_steps"] = str(p["compare_ddrm_alt"])
 
 
 def _render_h_visualizer_section(meas: SharedMeasurement, config: Any, zoom_factor: int):
@@ -899,6 +916,507 @@ def _render_h_visualizer_section(meas: SharedMeasurement, config: Any, zoom_fact
         c2.image(vis["spec_full_pil"], caption="Phổ FWHT gốc", width=180)
         c3.image(vis["spec_kept_pil"], caption="Hệ số giữ lại", width=180)
         c4.image(vis["pinv_pil"], caption="Nghịch đảo giả $H^\\dagger y$", width=180)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 5B. INTERACTIVE ALTAIR TRADE-OFF CHARTS & ABLATION / DIVERSITY WORKSPACE
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _render_tradeoff_charts(summary_df: pd.DataFrame):
+    """Renders Perception-Distortion (PSNR vs KID/SSIM) and Speed-Quality (NFEs / s/it) charts."""
+    if summary_df.empty or len(summary_df) < 2:
+        return
+    if "PSNR TB (dB)" not in summary_df.columns or summary_df["PSNR TB (dB)"].isna().all():
+        return
+
+    chart_df = summary_df.copy()
+    chart_df["PSNR"] = pd.to_numeric(chart_df["PSNR TB (dB)"], errors="coerce")
+    chart_df["SSIM"] = pd.to_numeric(chart_df["SSIM TB"], errors="coerce")
+    chart_df["NFEs"] = pd.to_numeric(chart_df["NFEs TB"], errors="coerce")
+    chart_df["NFEs_plot"] = chart_df["NFEs"].clip(lower=0.5)  # allow clean log-axis plotting for 0-NFE baselines
+    has_kid = "KID (×10³)" in chart_df.columns and pd.to_numeric(chart_df["KID (×10³)"], errors="coerce").notna().sum() >= 2
+    if has_kid:
+        chart_df["KID"] = pd.to_numeric(chart_df["KID (×10³)"], errors="coerce")
+
+    ch1, ch2 = st.columns(2, gap="medium")
+    with ch1:
+        if has_kid:
+            st.markdown("**📈 Đánh đổi Độ trung thực – Cảm nhận (PSNR ↑ vs KID ↓)**")
+            sub_pk = chart_df.dropna(subset=["PSNR", "KID"])
+            pts = (
+                alt.Chart(sub_pk)
+                .mark_circle(size=140, opacity=0.9)
+                .encode(
+                    x=alt.X("PSNR:Q", title="PSNR TB (dB) ↑", scale=alt.Scale(zero=False)),
+                    y=alt.Y("KID:Q", title="KID × 10³ ↓", scale=alt.Scale(zero=False)),
+                    color=alt.Color("Phương pháp:N", legend=None),
+                    tooltip=["Phương pháp", "PSNR TB (dB)", "SSIM TB", "KID (×10³)", "NFEs TB"],
+                )
+            )
+            lbl = pts.mark_text(align="left", dx=9, dy=-6, fontSize=11, fontWeight="bold").encode(text="Phương pháp:N")
+            st.altair_chart((pts + lbl).properties(height=250), width="stretch")
+            st.caption("Góc dưới-phải là tốt nhất (PSNR cao hơn & KID thấp hơn).")
+        else:
+            st.markdown("**📈 So sánh Độ trung thực (PSNR ↑ vs SSIM ↑)**")
+            sub_ps = chart_df.dropna(subset=["PSNR", "SSIM"])
+            pts = (
+                alt.Chart(sub_ps)
+                .mark_circle(size=140, opacity=0.9)
+                .encode(
+                    x=alt.X("PSNR:Q", title="PSNR TB (dB) ↑", scale=alt.Scale(zero=False)),
+                    y=alt.Y("SSIM:Q", title="SSIM TB ↑", scale=alt.Scale(zero=False)),
+                    color=alt.Color("Phương pháp:N", legend=None),
+                    tooltip=["Phương pháp", "PSNR TB (dB)", "SSIM TB", "NFEs TB"],
+                )
+            )
+            lbl = pts.mark_text(align="left", dx=9, dy=-6, fontSize=11, fontWeight="bold").encode(text="Phương pháp:N")
+            st.altair_chart((pts + lbl).properties(height=250), width="stretch")
+            st.caption("Chọn ≥ 20 ảnh (khuyến nghị 100–1.000 ảnh) để hiện trục KID × 10³ chuẩn torch-fidelity.")
+
+    with ch2:
+        st.markdown("**⚡ Chi phí tính toán – Chất lượng (NFEs ↓ vs PSNR ↑)**")
+        sub_np = chart_df.dropna(subset=["PSNR", "NFEs_plot"])
+        pts2 = (
+            alt.Chart(sub_np)
+            .mark_circle(size=140, opacity=0.9)
+            .encode(
+                x=alt.X("NFEs_plot:Q", title="NFEs (thang log; 0 NFE đặt ở 0.5) ↓", scale=alt.Scale(type="log")),
+                y=alt.Y("PSNR:Q", title="PSNR TB (dB) ↑", scale=alt.Scale(zero=False)),
+                color=alt.Color("Phương pháp:N", legend=None),
+                tooltip=["Phương pháp", "NFEs TB", "PSNR TB (dB)", "Thời gian TB (s)", "Tốc độ (s/it)"],
+            )
+        )
+        lbl2 = pts2.mark_text(align="left", dx=9, dy=-6, fontSize=11, fontWeight="bold").encode(text="Phương pháp:N")
+        st.altair_chart((pts2 + lbl2).properties(height=250), width="stretch")
+        st.caption("Góc trên-trái là tốt nhất (PSNR cao với ít NFEs hơn).")
+
+
+def _render_ablation_and_diversity_tab(
+    selected_items: List[Tuple[str, Any]],
+    center_crop_square: bool,
+    primary_meas: SharedMeasurement,
+    primary_pil: Image.Image,
+    task_id: str,
+    task_params: Dict[str, Any],
+    config: Any,
+    model: Any,
+    ctx: RuntimeContext,
+    device: torch.device,
+    meas_seed: int,
+    sampler_seed: int,
+    batch_size: int,
+    is_simulate: bool,
+    effective_mask: Optional[np.ndarray],
+    zoom_factor: int,
+):
+    """Dedicated clean workspace for Paper Table 3 (eta x eta_b), Table 4 (RED steps) & Figure 9 (Diversity)."""
+    ab_mode = st.radio(
+        "Chọn thí nghiệm phân tích theo Paper",
+        [
+            "🎛️ Bảng 3 · Quét lưới η × η_b (DDRM)",
+            "📉 Bảng 4 · Số bước RED-SD (0 / 20 / 100 / 500)",
+            "🎲 Hình 9 · Đa dạng nghiệm (K mẫu + Mean + Std × 4)",
+        ],
+        horizontal=True,
+        key="exp_ablation_mode_radio",
+    )
+
+    n_avail = len(selected_items)
+    image_size = int(config.data.image_size)
+
+    # ── MODE 1: TABLE 3 (ETA x ETA_B GRID) ───────────────────────────────────
+    if "Bảng 3" in ab_mode:
+        st.caption(
+            r"Tái hiện quy trình **Bảng 3 (Phụ lục E, tr. 19)**: quét lưới siêu tham số $\eta \times \eta_b$ của DDRM "
+            "trên cùng tập ảnh và cùng phép đo $y_0$ để quan sát đánh đổi PSNR (độ trung thực) và KID (chất lượng cảm nhận)."
+        )
+        c1, c2, c3 = st.columns([1.4, 1.4, 1.0])
+        etas_sel = c1.multiselect(
+            r"Tập giá trị $\eta$ (chuẩn Bảng 3: 0.7, 0.8, 0.9, 1.0)",
+            [0.0, 0.5, 0.7, 0.8, 0.85, 0.9, 1.0],
+            default=[0.7, 0.8, 0.9, 1.0],
+            key="ab_t3_etas",
+        )
+        etaBs_sel = c2.multiselect(
+            r"Tập giá trị $\eta_b$ (chuẩn Bảng 3: 0.7, 0.8, 0.9, 1.0)",
+            [0.5, 0.7, 0.8, 0.9, 1.0],
+            default=[0.7, 0.8, 0.9, 1.0],
+            key="ab_t3_etaBs",
+        )
+        ab_t3_steps = c3.selectbox("Số bước DDRM", [20, 10, 50, 100], index=0, key="ab_t3_steps")
+        ab_t3_max_n = min(n_avail, 1000)
+        ab_t3_n = st.number_input(
+            f"Số ảnh chạy quét lưới (đang chọn {n_avail} ảnh ở mục ②; ≥ 20 ảnh mới tính được KID)",
+            min_value=1,
+            max_value=max(1, ab_t3_max_n),
+            value=min(n_avail, 50 if n_avail >= 50 else n_avail),
+            step=1,
+            key="ab_t3_n",
+        )
+        total_combos = len(etas_sel) * len(etaBs_sel)
+        st.caption(
+            f"Tổng số cấu hình: **{total_combos}** × **{int(ab_t3_n)}** ảnh × **{ab_t3_steps}** NFEs · "
+            f"Tác vụ hiện tại: `{TASK_CATALOG[task_id]['short']}` (σ_y={float(task_params.get('sigma_y', 0.0)):.3f})."
+        )
+
+        if st.button(
+            f"🚀 Chạy Ablation Bảng 3 ({total_combos} ô lưới)",
+            type="primary",
+            disabled=(not ctx.diffusion_ready) or total_combos == 0 or (not is_simulate),
+            key="ab_t3_run_btn",
+        ):
+            pbar = st.progress(0.0)
+            st_msg = st.empty()
+            sub_items = selected_items[: int(ab_t3_n)]
+            shared_op = build_task_operator(
+                task_id, task_params, config.data.channels, image_size, device, custom_mask=effective_mask
+            )
+            meas_all: List[SharedMeasurement] = []
+            for idx_i, (nm, src) in enumerate(sub_items):
+                pil_i = _load_pil_face(src, image_size, center_crop_square)
+                t01_i = transforms.ToTensor()(pil_i).unsqueeze(0).to(device)
+                meas_all.append(
+                    create_shared_measurement(
+                        clean_01=t01_i, image_name=nm, task_id=task_id, task_params=task_params,
+                        config=config, device=device, measurement_seed=int(meas_seed) + idx_i,
+                        custom_mask=effective_mask, simulate=True, precomputed_operator=shared_op,
+                    )
+                )
+
+            do_kid = int(ab_t3_n) >= MIN_IMAGES_FOR_KID
+            grid_rows: List[Dict[str, Any]] = []
+            with tempfile.TemporaryDirectory(prefix="ddrm_t3_") as tmp_root:
+                orig_dir = os.path.join(tmp_root, "orig")
+                os.makedirs(orig_dir, exist_ok=True)
+                if do_kid:
+                    for idx_i, m_i in enumerate(meas_all):
+                        _save_tensor01_png(m_i.clean_01, os.path.join(orig_dir, f"{idx_i:06d}.png"))
+
+                done_c = 0
+                for eta_v in sorted(etas_sel):
+                    for etaB_v in sorted(etaBs_sel):
+                        st_msg.info(f"⏳ Đang chạy η = {eta_v:.2f}, η_b = {etaB_v:.2f} ({done_c + 1}/{total_combos})...")
+                        rest_dir = os.path.join(tmp_root, f"e{eta_v}_b{etaB_v}")
+                        if do_kid:
+                            os.makedirs(rest_dir, exist_ok=True)
+                        psnrs, ssims = [], []
+                        for ch_start in range(0, len(meas_all), max(1, int(batch_size))):
+                            chunk = meas_all[ch_start : ch_start + max(1, int(batch_size))]
+                            res_list = run_ddrm_batch(
+                                chunk, model, config, device, timesteps=int(ab_t3_steps),
+                                eta=float(eta_v), etaB=float(etaB_v), seed=int(sampler_seed) + ch_start,
+                            )
+                            for loc_i, (m_i, r_i) in enumerate(zip(chunk, res_list)):
+                                psnrs.append(compute_psnr(r_i.restored_01, m_i.clean_01))
+                                ssims.append(compute_ssim(r_i.restored_01, m_i.clean_01))
+                                if do_kid:
+                                    _save_tensor01_png(r_i.restored_01, os.path.join(rest_dir, f"{ch_start + loc_i:06d}.png"))
+                        dm = (
+                            compute_distribution_metrics_from_dirs(orig_dir, rest_dir, len(meas_all), use_cuda=(ctx.device == "cuda"))
+                            if do_kid
+                            else {}
+                        )
+                        grid_rows.append({
+                            "eta": float(eta_v),
+                            "eta_b": float(etaB_v),
+                            "PSNR (dB)": round(float(np.mean(psnrs)), 2),
+                            "SSIM": round(float(np.mean(ssims)), 4),
+                            "KID (×10³)": dm.get("kid_x1e3"),
+                            "FID": dm.get("fid"),
+                            "Số ảnh": len(meas_all),
+                        })
+                        done_c += 1
+                        pbar.progress(done_c / max(1, total_combos))
+
+            st_msg.success(f"✅ Hoàn tất quét lưới {total_combos} cấu hình trên {len(meas_all)} ảnh 64×64.")
+            st.session_state["ddrm_ab_t3"] = {
+                "df": pd.DataFrame(grid_rows),
+                "task_label": f"{TASK_CATALOG[task_id]['short']} (σ_y={float(task_params.get('sigma_y', 0.0)):.3f})",
+                "n": len(meas_all),
+                "steps": int(ab_t3_steps),
+            }
+
+        if "ddrm_ab_t3" in st.session_state:
+            t3 = st.session_state["ddrm_ab_t3"]
+            df3 = t3["df"]
+            st.markdown(f"**Kết quả thực nghiệm 64×64** — {t3['task_label']} · N = {t3['n']} · {t3['steps']} bước")
+            hm1, hm2 = st.columns(2, gap="medium")
+            with hm1:
+                base_p = alt.Chart(df3).encode(
+                    x=alt.X("eta_b:O", title="η_b"),
+                    y=alt.Y("eta:O", title="η"),
+                )
+                rect_p = base_p.mark_rect().encode(
+                    color=alt.Color("PSNR (dB):Q", scale=alt.Scale(scheme="blues")),
+                    tooltip=["eta", "eta_b", "PSNR (dB)", "SSIM", "KID (×10³)"],
+                )
+                txt_p = base_p.mark_text(fontWeight="bold").encode(text=alt.Text("PSNR (dB):Q", format=".2f"))
+                st.altair_chart((rect_p + txt_p).properties(title="PSNR (dB) ↑", height=240), width="stretch")
+            with hm2:
+                if df3["KID (×10³)"].notna().any():
+                    base_k = alt.Chart(df3).encode(
+                        x=alt.X("eta_b:O", title="η_b"),
+                        y=alt.Y("eta:O", title="η"),
+                    )
+                    rect_k = base_k.mark_rect().encode(
+                        color=alt.Color("KID (×10³):Q", scale=alt.Scale(scheme="oranges", reverse=True)),
+                        tooltip=["eta", "eta_b", "PSNR (dB)", "KID (×10³)", "FID"],
+                    )
+                    txt_k = base_k.mark_text(fontWeight="bold").encode(text=alt.Text("KID (×10³):Q", format=".2f"))
+                    st.altair_chart((rect_k + txt_k).properties(title="KID × 10³ ↓", height=240), width="stretch")
+                else:
+                    base_s = alt.Chart(df3).encode(x=alt.X("eta_b:O", title="η_b"), y=alt.Y("eta:O", title="η"))
+                    rect_s = base_s.mark_rect().encode(color=alt.Color("SSIM:Q", scale=alt.Scale(scheme="greens")))
+                    txt_s = base_s.mark_text(fontWeight="bold").encode(text=alt.Text("SSIM:Q", format=".4f"))
+                    st.altair_chart((rect_s + txt_s).properties(title="SSIM ↑ (chọn ≥20 ảnh để hiện KID)", height=240), width="stretch")
+
+            st.download_button(
+                "📄 Tải CSV kết quả Bảng 3",
+                data=df3.to_csv(index=False).encode("utf-8-sig"),
+                file_name="ddrm_ablation_table3.csv",
+                mime="text/csv",
+                key="ab_t3_dl_csv",
+            )
+
+        with st.expander("📖 Đối chiếu số liệu gốc Bảng 3 trong Paper (ImageNet 1K 256×256, Khử mờ 9×9, σ_y=0.05)", expanded=False):
+            ref_p_df = pd.DataFrame(PAPER_TABLE3_ABLATION["psnr"]).T
+            ref_p_df.index.name = "η \\ η_b"
+            ref_k_df = pd.DataFrame(PAPER_TABLE3_ABLATION["kid"]).T
+            ref_k_df.index.name = "η \\ η_b"
+            rp1, rp2 = st.columns(2)
+            rp1.markdown("**(a) Paper PSNR (dB) ↑**")
+            rp1.dataframe(ref_p_df, width="stretch")
+            rp2.markdown("**(b) Paper KID × 10³ ↓**")
+            rp2.dataframe(ref_k_df, width="stretch")
+
+    # ── MODE 2: TABLE 4 (RED-SD STEPS 0 / 20 / 100 / 500) ────────────────────
+    elif "Bảng 4" in ab_mode:
+        if task_id not in METHOD_CATALOG["red_sd"]["supported_tasks"]:
+            st.warning("⚠️ RED-SD chỉ hỗ trợ tác vụ Siêu phân giải (SR) và Khử mờ (Deblurring). Hãy chọn một tác vụ SR hoặc Khử mờ ở mục ①.")
+            return
+        st.caption(
+            "Tái hiện **Bảng 4 (Phụ lục E, tr. 19)**: khảo sát ảnh hưởng số vòng lặp RED-SD (`0 / 20 / 100 / 500` NFEs) "
+            "trên cùng phép đo $y_0$, so trực tiếp với DDRM-20."
+        )
+        c1, c2 = st.columns([2, 1])
+        red_grid = c1.multiselect("Các mốc bước RED-SD", [0, 20, 100, 500], default=[0, 20, 100, 500], key="ab_t4_steps")
+        ab_t4_n = c2.number_input(
+            f"Số ảnh (tối đa {min(n_avail, 1000)})",
+            min_value=1,
+            max_value=max(1, min(n_avail, 1000)),
+            value=min(n_avail, 20 if n_avail >= 20 else n_avail),
+            step=1,
+            key="ab_t4_n",
+        )
+        include_ddrm_ref = st.checkbox("Chạy thêm DDRM (20 bước) làm mốc đối chiếu", value=True, key="ab_t4_inc_ddrm")
+
+        if st.button(
+            f"🚀 Chạy Ablation Bảng 4 ({len(red_grid)} mốc RED-SD)",
+            type="primary",
+            disabled=(not ctx.diffusion_ready) or len(red_grid) == 0 or (not is_simulate),
+            key="ab_t4_run_btn",
+        ):
+            pbar = st.progress(0.0)
+            st_msg = st.empty()
+            sub_items = selected_items[: int(ab_t4_n)]
+            shared_op = build_task_operator(
+                task_id, task_params, config.data.channels, image_size, device, custom_mask=effective_mask
+            )
+            meas_all = []
+            for idx_i, (nm, src) in enumerate(sub_items):
+                pil_i = _load_pil_face(src, image_size, center_crop_square)
+                t01_i = transforms.ToTensor()(pil_i).unsqueeze(0).to(device)
+                meas_all.append(
+                    create_shared_measurement(
+                        clean_01=t01_i, image_name=nm, task_id=task_id, task_params=task_params,
+                        config=config, device=device, measurement_seed=int(meas_seed) + idx_i,
+                        custom_mask=effective_mask, simulate=True, precomputed_operator=shared_op,
+                    )
+                )
+
+            do_kid = int(ab_t4_n) >= MIN_IMAGES_FOR_KID
+            t4_rows: List[Dict[str, Any]] = []
+            jobs = [("red", int(s)) for s in sorted(red_grid)]
+            if include_ddrm_ref:
+                jobs.append(("ddrm", 20))
+
+            with tempfile.TemporaryDirectory(prefix="ddrm_t4_") as tmp_root:
+                orig_dir = os.path.join(tmp_root, "orig")
+                os.makedirs(orig_dir, exist_ok=True)
+                if do_kid:
+                    for idx_i, m_i in enumerate(meas_all):
+                        _save_tensor01_png(m_i.clean_01, os.path.join(orig_dir, f"{idx_i:06d}.png"))
+
+                for j_idx, (kind, n_steps) in enumerate(jobs):
+                    lbl = "Khởi tạo (0 bước)" if (kind == "red" and n_steps == 0) else (f"RED-SD ({n_steps} bước)" if kind == "red" else "DDRM (20 bước · đối chiếu)")
+                    st_msg.info(f"⏳ Đang chạy {lbl} ({j_idx + 1}/{len(jobs)})...")
+                    rest_dir = os.path.join(tmp_root, f"{kind}_{n_steps}")
+                    if do_kid:
+                        os.makedirs(rest_dir, exist_ok=True)
+                    psnrs, ssims, secs = [], [], []
+                    for ch_start in range(0, len(meas_all), max(1, int(batch_size))):
+                        chunk = meas_all[ch_start : ch_start + max(1, int(batch_size))]
+                        if kind == "red" and n_steps == 0:
+                            res_list = [run_baseline(m_i, config, task_params, seed=int(sampler_seed)) for m_i in chunk]
+                        elif kind == "red":
+                            res_list = run_red_sd_batch(chunk, model, config, device, num_iters=n_steps, lam=500.0, seed=int(sampler_seed))
+                        else:
+                            res_list = run_ddrm_batch(chunk, model, config, device, timesteps=20, eta=0.85, etaB=1.0, seed=int(sampler_seed) + ch_start)
+                        for loc_i, (m_i, r_i) in enumerate(zip(chunk, res_list)):
+                            psnrs.append(compute_psnr(r_i.restored_01, m_i.clean_01))
+                            ssims.append(compute_ssim(r_i.restored_01, m_i.clean_01))
+                            secs.append(r_i.elapsed_sec)
+                            if do_kid:
+                                _save_tensor01_png(r_i.restored_01, os.path.join(rest_dir, f"{ch_start + loc_i:06d}.png"))
+                    dm = (
+                        compute_distribution_metrics_from_dirs(orig_dir, rest_dir, len(meas_all), use_cuda=(ctx.device == "cuda"))
+                        if do_kid
+                        else {}
+                    )
+                    rt_avg = float(np.mean(secs))
+                    t4_rows.append({
+                        "Cấu hình": lbl,
+                        "Loại": "RED-SD" if kind == "red" else "DDRM",
+                        "NFEs": n_steps,
+                        "PSNR TB (dB)": round(float(np.mean(psnrs)), 2),
+                        "SSIM TB": round(float(np.mean(ssims)), 4),
+                        "KID (×10³)": dm.get("kid_x1e3"),
+                        "Thời gian TB (s)": round(rt_avg, 3),
+                        "Tốc độ (s/it)": round(rt_avg / n_steps, 4) if n_steps > 0 else None,
+                    })
+                    pbar.progress((j_idx + 1) / len(jobs))
+
+            st_msg.success(f"✅ Hoàn tất Ablation Bảng 4 trên {len(meas_all)} ảnh 64×64.")
+            st.session_state["ddrm_ab_t4"] = pd.DataFrame(t4_rows)
+
+        if "ddrm_ab_t4" in st.session_state:
+            df4 = st.session_state["ddrm_ab_t4"]
+            st.dataframe(df4, width="stretch", hide_index=True)
+            red_only = df4[df4["Loại"] == "RED-SD"]
+            if len(red_only) >= 2:
+                line = (
+                    alt.Chart(red_only)
+                    .mark_line(point=True, strokeWidth=2.5)
+                    .encode(
+                        x=alt.X("NFEs:Q", title="Số bước RED-SD (NFEs)"),
+                        y=alt.Y("PSNR TB (dB):Q", title="PSNR TB (dB) ↑", scale=alt.Scale(zero=False)),
+                        tooltip=["Cấu hình", "NFEs", "PSNR TB (dB)", "SSIM TB", "KID (×10³)"],
+                    )
+                    .properties(height=230)
+                )
+                st.altair_chart(line, width="stretch")
+            st.download_button(
+                "📄 Tải CSV kết quả Bảng 4",
+                data=df4.to_csv(index=False).encode("utf-8-sig"),
+                file_name="ddrm_ablation_table4.csv",
+                mime="text/csv",
+                key="ab_t4_dl_csv",
+            )
+
+    # ── MODE 3: FIGURE 9 (POSTERIOR DIVERSITY FOR ANY TASK) ──────────────────
+    else:
+        st.caption(
+            "Tái hiện **Hình 9 (tr. 26)**: sinh $K$ mẫu độc lập bằng DDRM trên **cùng một phép đo $y_0$** "
+            "(mặc định $K = 6$ mẫu) kèm **ảnh Trung bình (Mean)** và **bản đồ Độ lệch chuẩn ($\\text{Std} \\times 4$)** "
+            "cho mọi tác vụ (SR ×4/×8/×16, Khử mờ, Vá ảnh, Tô màu, Khử nhiễu, CS)."
+        )
+        d1, d2, d3 = st.columns(3)
+        k_samples = d1.slider("Số mẫu hậu nghiệm K (Hình 9 = 6)", 2, 8, 6, key="ab_f9_k")
+        f9_steps = d2.selectbox("Số bước DDRM", [20, 100, 50], index=0, key="ab_f9_steps")
+        f9_eta = d3.number_input(r"$\eta$ (Hình 9 dùng 0.85)", 0.0, 1.0, 0.85, 0.05, key="ab_f9_eta")
+
+        if st.button(
+            f"🎲 Sinh {k_samples} mẫu hậu nghiệm trên `{primary_meas.image_name}`",
+            type="primary",
+            disabled=not ctx.diffusion_ready,
+            key="ab_f9_run_btn",
+        ):
+            pbar = st.progress(0.0)
+            sample_entries: List[Dict[str, Any]] = []
+            for s_i in range(int(k_samples)):
+                sd = int(sampler_seed) + s_i
+                res_i = run_ddrm(
+                    primary_meas, model, config, device, timesteps=int(f9_steps),
+                    eta=float(f9_eta), etaB=1.0, seed=sd,
+                )
+                psnr_i = compute_psnr(res_i.restored_01, primary_meas.clean_01) if is_simulate else None
+                ssim_i = compute_ssim(res_i.restored_01, primary_meas.clean_01) if is_simulate else None
+                sample_entries.append({
+                    "seed": sd,
+                    "tensor_01": res_i.restored_01.detach().cpu(),
+                    "pil": tensor01_to_pil(res_i.restored_01),
+                    "psnr": psnr_i,
+                    "ssim": ssim_i,
+                })
+                pbar.progress((s_i + 1) / float(k_samples))
+
+            stack = torch.cat([se["tensor_01"] for se in sample_entries], dim=0)
+            mean_t = stack.mean(dim=0, keepdim=True)
+            std_t = (stack.std(dim=0, keepdim=True) * 4.0).clamp(0.0, 1.0)
+            mean_pil = tensor01_to_pil(mean_t)
+            std_pil = tensor01_to_pil(std_t)
+            mean_psnr = compute_psnr(mean_t, primary_meas.clean_01.cpu()) if is_simulate else None
+            mean_ssim = compute_ssim(mean_t, primary_meas.clean_01.cpu()) if is_simulate else None
+
+            fig9_png = build_diversity_figure_png(
+                orig_pil=primary_pil if is_simulate else None,
+                deg_pil=tensor01_to_pil(primary_meas.display_degraded_01),
+                sample_entries=sample_entries,
+                mean_pil=mean_pil,
+                std_pil=std_pil,
+                title=f"DDRM Hình 9 · Đa dạng nghiệm ({k_samples} mẫu) | {TASK_CATALOG[task_id]['short']}",
+                subtitle=f"{ctx.summary_badge()} | {primary_meas.image_name} | σ_y={primary_meas.sigma_y_01:.3f}, η={f9_eta:.2f}",
+                cell_size=max(128, min(image_size * zoom_factor, 176)),
+            )
+            st.session_state["ddrm_ab_f9"] = {
+                "image_name": primary_meas.image_name,
+                "orig_pil": primary_pil if is_simulate else None,
+                "deg_pil": tensor01_to_pil(primary_meas.display_degraded_01),
+                "sample_entries": sample_entries,
+                "mean_pil": mean_pil,
+                "std_pil": std_pil,
+                "mean_psnr": mean_psnr,
+                "mean_ssim": mean_ssim,
+                "fig9_png": fig9_png,
+            }
+
+        if "ddrm_ab_f9" in st.session_state:
+            f9 = st.session_state["ddrm_ab_f9"]
+            st.markdown(f"**Kết quả đa dạng hậu nghiệm — `{f9['image_name']}`**")
+            disp_w = min(max(image_size * zoom_factor, 132), 184)
+            top_items = []
+            if f9["orig_pil"] is not None:
+                top_items.append(("Ảnh gốc $x$", f9["orig_pil"], "Ground Truth"))
+            top_items.append(("Phép đo $y$", f9["deg_pil"], "Đầu vào chung"))
+            m_cap = f"PSNR `{f9['mean_psnr']:.2f}` dB · SSIM `{f9['mean_ssim']:.3f}`" if f9["mean_psnr"] is not None else "Trung bình"
+            top_items.append((f"Mean ({len(f9['sample_entries'])} mẫu)", f9["mean_pil"], m_cap))
+            top_items.append((r"$\text{Std} \times 4$", f9["std_pil"], "Vùng bất định cao sáng hơn"))
+
+            tcols = st.columns(len(top_items))
+            for col_t, (ttl, im_t, cap_t) in zip(tcols, top_items):
+                col_t.markdown(f"**{ttl}**")
+                col_t.image(im_t.resize((disp_w, disp_w), Image.NEAREST), width=disp_w)
+                col_t.caption(cap_t)
+
+            st.markdown("**Các mẫu hậu nghiệm độc lập (cùng phép đo $y_0$):**")
+            s_entries = f9["sample_entries"]
+            n_per_row = min(4, len(s_entries))
+            for st_i in range(0, len(s_entries), n_per_row):
+                chunk = s_entries[st_i : st_i + n_per_row]
+                scols = st.columns(len(chunk))
+                for c_s, se in zip(scols, chunk):
+                    c_s.markdown(f"**Mẫu (seed `{se['seed']}`)**")
+                    c_s.image(se["pil"].resize((disp_w, disp_w), Image.NEAREST), width=disp_w)
+                    if se["psnr"] is not None:
+                        c_s.caption(f"PSNR `{se['psnr']:.2f}` dB · SSIM `{se['ssim']:.3f}`")
+
+            st.download_button(
+                "🖼️ Tải hình tổng hợp Hình 9 (PNG)",
+                data=f9["fig9_png"],
+                file_name=f"ddrm_fig9_diversity_{f9['image_name'].rsplit('.', 1)[0]}.png",
+                mime="image/png",
+                key="ab_f9_dl_png",
+            )
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1366,7 +1884,7 @@ def render_ddrm_experiment_tab(
     with col_right:
         with st.container(border=True):
             st.markdown("#### ② Ảnh mẫu & Xem trước")
-            source_options = ["🖼️ Ảnh mẫu", "📁 Tải lên"]
+            source_options = ["🖼️ Test/ (3k FFHQ)", "📂 Thư mục ngoài", "📁 Tải lên"]
             if os.path.isdir(degraded_base_dir):
                 source_options.insert(1, "📦 Ảnh lỗi sẵn")
 
@@ -1382,22 +1900,46 @@ def render_ddrm_experiment_tab(
             preview_box = st.container()
 
             default_sim_idx = 1 if "lỗi sẵn" in input_source else 0
-            with st.expander("⚙️ Nâng cao: Nhiều ảnh · Chế độ · Seed", expanded=False):
+            is_folder_source = ("Test/" in input_source and os.path.isdir(test_dir)) or ("Thư mục ngoài" in input_source)
+            with st.expander("⚙️ Nâng cao: Nhiều ảnh · Batch · KID/FID · Seed", expanded=False):
                 eval_scope = "1 ảnh"
-                if "Ảnh mẫu" in input_source and os.path.isdir(test_dir):
+                if is_folder_source:
                     eval_scope = st.radio(
-                        "Phạm vi (nhiều ảnh → tính trung bình)",
-                        ["1 ảnh", "Tập con nhiều ảnh"],
+                        "Phạm vi đánh giá (nhiều ảnh → tính PSNR/SSIM TB + KID/FID)",
+                        ["1 ảnh", "Tập nhiều ảnh (2 → 3.000+)"],
                         horizontal=True,
                         key="exp_eval_scope_radio",
                     )
                 sim_choice = st.radio(
-                    "Chế độ đo (Mô phỏng → có PSNR/SSIM)",
+                    "Chế độ đo (Mô phỏng → có PSNR/SSIM/KID/FID)",
                     ["Mô phỏng chuẩn", "Khôi phục trực tiếp"],
                     index=default_sim_idx,
                     horizontal=True,
                     key=f"exp_sim_mode_{input_source}",
-                    help="Mô phỏng: tự tạo 1 phép đo y chung để chấm PSNR/SSIM. Trực tiếp: dùng ảnh đã hư tổn sẵn.",
+                    help="Mô phỏng: tự tạo 1 phép đo y chung để chấm PSNR/SSIM/KID/FID. Trực tiếp: dùng ảnh đã hư tổn sẵn.",
+                )
+                center_crop_square = st.checkbox(
+                    "Cắt vuông tâm (center-crop) trước khi resize về 64×64",
+                    value=("Thư mục ngoài" in input_source),
+                    key=f"exp_center_crop_{input_source}",
+                    help="Bật khi đánh giá tập chữ nhật như CelebA (178×218) để tránh méo tỷ lệ khuôn mặt.",
+                )
+                b1, b2 = st.columns(2)
+                batch_size = b1.selectbox(
+                    "Batch size (tăng → nhanh hơn)",
+                    [1, 4, 8, 16, 32],
+                    index=2,
+                    key="exp_batch_size_ui",
+                    help="Xử lý song song nhiều ảnh cùng toán tử H khi đánh giá tập lớn.",
+                )
+                preview_limit = b2.number_input(
+                    "Số ảnh hiện lưới preview",
+                    min_value=1,
+                    max_value=24,
+                    value=8,
+                    step=1,
+                    key="exp_preview_limit_ui",
+                    help="Giới hạn số ảnh vẽ lên giao diện & PNG khi chạy hàng trăm/nghìn ảnh (chỉ số vẫn tính đủ 100%).",
                 )
                 s1, s2 = st.columns(2)
                 meas_seed = s1.number_input(
@@ -1418,41 +1960,116 @@ def render_ddrm_experiment_tab(
                 )
             is_simulate = "Mô phỏng" in sim_choice
 
-            selected_images: List[Tuple[str, Image.Image]] = []
+            # Lazy list of (image_name, file_path_or_PIL_Image) so 3,000-image selection has 0ms UI lag
+            selected_items: List[Tuple[str, Any]] = []
+            dataset_source_label = ctx.dataset_label
+            valid_exts = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
+
             with picker_slot:
                 if "lỗi sẵn" in input_source and os.path.isdir(degraded_base_dir):
                     subfolders = sorted([f for f in os.listdir(degraded_base_dir) if os.path.isdir(os.path.join(degraded_base_dir, f))])
                     sf1, sf2 = st.columns(2)
                     sel_folder = sf1.selectbox("Thư mục lỗi", subfolders, index=0, key="exp_deg_folder_sel")
                     folder_path = os.path.join(degraded_base_dir, sel_folder)
-                    deg_files = sorted([f for f in os.listdir(folder_path) if f.lower().endswith((".png", ".jpg", ".jpeg"))])
+                    deg_files = sorted([f for f in os.listdir(folder_path) if f.lower().endswith(valid_exts)])
                     sel_deg_file = sf2.selectbox("Ảnh", deg_files, index=0, key="exp_deg_file_sel")
-                    pil_in = Image.open(os.path.join(folder_path, sel_deg_file)).convert("RGB").resize((image_size, image_size), Image.BICUBIC)
-                    selected_images = [(f"{sel_folder}/{sel_deg_file}", pil_in)]
+                    selected_items = [(f"{sel_folder}/{sel_deg_file}", os.path.join(folder_path, sel_deg_file))]
+                    dataset_source_label = f"Test_Degraded/{sel_folder} ({image_size}×{image_size})"
 
-                elif "Ảnh mẫu" in input_source and os.path.isdir(test_dir):
-                    valid_exts = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
-                    all_imgs = sorted([f for f in os.listdir(test_dir) if f.lower().endswith(valid_exts)])
-                    pool = all_imgs[:100]
-                    if "Tập con" in eval_scope:
-                        sc1, sc2 = st.columns(2)
-                        n_sub = sc1.slider("Số ảnh tập con", 2, min(10, len(pool)), 3, key="exp_subset_count")
-                        start_idx = sc2.number_input("Từ vị trí", 0, max(0, len(pool) - n_sub), 0, step=1, key="exp_subset_start")
-                        chosen_files = pool[int(start_idx) : int(start_idx) + int(n_sub)]
-                        st.caption(f"Tập con ({len(chosen_files)} ảnh): `{', '.join(chosen_files)}`")
-                        for fname in chosen_files:
-                            p_img = Image.open(os.path.join(test_dir, fname)).convert("RGB").resize((image_size, image_size), Image.BICUBIC)
-                            selected_images.append((fname, p_img))
+                elif is_folder_source:
+                    if "Thư mục ngoài" in input_source:
+                        ext_dir = st.text_input(
+                            "Đường dẫn thư mục ảnh (vd. CelebA / CelebA-HQ)",
+                            value="",
+                            key="exp_external_dir_path",
+                            placeholder="/path/to/celeba_hq_64",
+                            help="Hỗ trợ đánh giá chéo tập dữ liệu (cross-dataset) như CelebA-HQ hoặc CelebA trên cùng mô hình 64×64.",
+                        ).strip()
+                        active_dir = ext_dir if (ext_dir and os.path.isdir(ext_dir)) else ""
+                        if ext_dir and not active_dir:
+                            st.error("❌ Không tìm thấy thư mục. Kiểm tra lại đường dẫn tuyệt đối.")
+                        dir_tag = os.path.basename(active_dir.rstrip("/")) if active_dir else "Ngoài"
                     else:
-                        cs1, cs2 = st.columns([2.8, 1.1], vertical_alignment="bottom")
-                        with cs1:
-                            sel_file = st.selectbox("Ảnh khuôn mặt (Test/)", pool, index=0, key="exp_single_img_sel")
-                        with cs2:
-                            if st.button("🎲 Đổi", width="stretch", key="exp_rand_img_btn"):
-                                st.session_state["exp_single_img_sel"] = str(np.random.choice(pool))
-                                st.rerun()
-                        p_img = Image.open(os.path.join(test_dir, sel_file)).convert("RGB").resize((image_size, image_size), Image.BICUBIC)
-                        selected_images = [(sel_file, p_img)]
+                        active_dir = test_dir
+                        dir_tag = "Test/ (FFHQ)"
+
+                    if active_dir:
+                        all_imgs = sorted([f for f in os.listdir(active_dir) if f.lower().endswith(valid_exts)])
+                        total_avail = len(all_imgs)
+                        dataset_source_label = f"{dir_tag} ({total_avail:,} ảnh · {image_size}×{image_size})"
+                        if total_avail == 0:
+                            st.warning("⚠️ Thư mục không có ảnh (.png/.jpg/.webp/.bmp).")
+                        elif "Tập nhiều ảnh" in eval_scope:
+                            quick_opts = [q for q in [10, 50, 100, 500, 1000] if q < total_avail] + [total_avail]
+                            q_labels = {
+                                q: (
+                                    f"Toàn tập ({q:,} ảnh)"
+                                    if q == total_avail
+                                    else (f"{q:,} ảnh (chuẩn KID paper)" if q == 1000 else f"{q:,} ảnh")
+                                )
+                                for q in quick_opts
+                            }
+                            qc1, qc2 = st.columns([1.4, 1.0])
+                            quick_pick = qc1.selectbox(
+                                "Chọn nhanh cỡ mẫu",
+                                ["Tùy chỉnh"] + quick_opts,
+                                index=1 if len(quick_opts) >= 1 else 0,
+                                format_func=lambda x: x if isinstance(x, str) else q_labels[x],
+                                key=f"exp_quick_n_{dir_tag}",
+                            )
+                            if isinstance(quick_pick, int):
+                                n_sub = quick_pick
+                            else:
+                                n_sub = int(
+                                    qc2.number_input(
+                                        f"Số ảnh (2–{total_avail:,})",
+                                        min_value=2,
+                                        max_value=total_avail,
+                                        value=min(50, total_avail),
+                                        step=1,
+                                        key=f"exp_custom_n_{dir_tag}",
+                                    )
+                                )
+                            sc1, sc2 = st.columns(2)
+                            sample_mode = sc1.selectbox(
+                                "Cách lấy mẫu",
+                                ["Liên tiếp", "Ngẫu nhiên (cố định seed)"],
+                                index=0,
+                                key=f"exp_sample_mode_{dir_tag}",
+                            )
+                            if sample_mode == "Liên tiếp":
+                                start_idx = int(
+                                    sc2.number_input(
+                                        "Từ vị trí",
+                                        min_value=0,
+                                        max_value=max(0, total_avail - n_sub),
+                                        value=0,
+                                        step=1,
+                                        key=f"exp_subset_start_{dir_tag}",
+                                    )
+                                )
+                                chosen_files = all_imgs[start_idx : start_idx + n_sub]
+                            else:
+                                samp_seed = int(
+                                    sc2.number_input("Seed lấy mẫu", 0, 999999, 1234, step=1, key=f"exp_samp_seed_{dir_tag}")
+                                )
+                                rng = np.random.default_rng(samp_seed)
+                                idxs = sorted(rng.choice(total_avail, size=n_sub, replace=False).tolist())
+                                chosen_files = [all_imgs[i] for i in idxs]
+
+                            selected_items = [(fn, os.path.join(active_dir, fn)) for fn in chosen_files]
+                            head_txt = ", ".join(chosen_files[:4]) + (" ..." if len(chosen_files) > 4 else "")
+                            st.caption(f"Đã chọn **{len(chosen_files):,} / {total_avail:,}** ảnh (`{head_txt}`).")
+                        else:
+                            pool = all_imgs[:500]
+                            cs1, cs2 = st.columns([2.8, 1.1], vertical_alignment="bottom")
+                            with cs1:
+                                sel_file = st.selectbox(f"Ảnh khuôn mặt ({dir_tag})", pool, index=0, key=f"exp_single_img_sel_{dir_tag}")
+                            with cs2:
+                                if st.button("🎲 Đổi", width="stretch", key=f"exp_rand_img_btn_{dir_tag}"):
+                                    st.session_state[f"exp_single_img_sel_{dir_tag}"] = str(np.random.choice(pool))
+                                    st.rerun()
+                            selected_items = [(sel_file, os.path.join(active_dir, sel_file))]
                 else:
                     uploaded_files = st.file_uploader(
                         "Tải 1 hoặc nhiều ảnh",
@@ -1461,14 +2078,21 @@ def render_ddrm_experiment_tab(
                         key="exp_file_uploader",
                     )
                     if uploaded_files:
-                        for uf in uploaded_files[:10]:
-                            p_img = Image.open(uf).convert("RGB").resize((image_size, image_size), Image.BICUBIC)
-                            selected_images.append((uf.name, p_img))
+                        for uf in uploaded_files:
+                            p_img = _load_pil_face(Image.open(uf), image_size, center_crop_square)
+                            selected_items.append((uf.name, p_img))
+                        dataset_source_label = f"Tải lên ({len(selected_items)} ảnh · {image_size}×{image_size})"
+
+            if not selected_items:
+                st.warning("⚠️ Vui lòng chọn thư mục hợp lệ hoặc tải lên ít nhất một ảnh.")
+                return
+
+            primary_name, primary_src = selected_items[0]
+            primary_pil = _load_pil_face(primary_src, image_size, center_crop_square)
 
             # Custom mask painter when Inpainting -> custom_draw
-            if selected_images and task_id == "inpainting" and task_params.get("mask_mode") == "custom_draw":
+            if task_id == "inpainting" and task_params.get("mask_mode") == "custom_draw":
                 with preview_box:
-                    primary_name, primary_pil = selected_images[0]
                     st.markdown("**🖌️ Vẽ vùng cần vá (*)**")
                     mask_state_key = f"exp_drawn_mask_{image_size}"
                     if mask_state_key not in st.session_state:
@@ -1508,12 +2132,7 @@ def render_ddrm_experiment_tab(
                         st.session_state[mask_state_key] = arr_u
                     custom_mask_np = st.session_state[mask_state_key]
 
-    if not selected_images:
-        st.warning("⚠️ Vui lòng chọn hoặc tải lên ít nhất một ảnh.")
-        return
-
     # Build live shared measurement for primary image
-    primary_name, primary_pil = selected_images[0]
     primary_tensor_01 = transforms.ToTensor()(primary_pil).unsqueeze(0).to(device)
     inferred_mask = _infer_inp_mask_from_degraded(primary_tensor_01) if (task_id == "inpainting" and not is_simulate and custom_mask_np is None) else None
     effective_mask = custom_mask_np if custom_mask_np is not None else inferred_mask
@@ -1559,12 +2178,19 @@ def render_ddrm_experiment_tab(
                     key="exp_ddrm_steps_ui",
                 )
                 st.session_state["exp_ddrm_steps"] = ddrm_steps
+                ddrm_theorem32 = st.checkbox(
+                    "Lịch Định lý 3.2 (η=1, η_b thích ứng)",
+                    value=False,
+                    key="exp_ddrm_th32_ui",
+                    help="Định lý 3.2: η=1 và η_b(t, s_i) = 2σ_t²/(σ_t² + σ_y²/s_i²) để ELBO tương đương DDPM/DDIM (lưu ý: khi σ_y=0 thì η_b=2).",
+                )
                 ddrm_eta = st.number_input(
                     r"$\eta$ (tăng → ngẫu nhiên & nét hơn)",
                     0.0,
                     1.0,
                     0.85,
                     0.05,
+                    disabled=ddrm_theorem32,
                     key="exp_ddrm_eta_ui",
                     help="0 = tất định; chuẩn paper = 0.85.",
                 )
@@ -1574,6 +2200,7 @@ def render_ddrm_experiment_tab(
                     1.0,
                     1.0,
                     0.05,
+                    disabled=ddrm_theorem32,
                     key="exp_ddrm_etaB_ui",
                     help="Mức tin cậy phép đo y; chuẩn paper = 1.0.",
                 )
@@ -1633,28 +2260,23 @@ def render_ddrm_experiment_tab(
                     help="Cỡ bước Langevin (chuẩn paper = 0.67).",
                 )
             with hp4:
-                st.markdown("**DGP & ILVR (*)**")
-                dgp_steps = st.number_input(
-                    "NFEs DGP (tăng → sát $y$ hơn)",
-                    min_value=50,
-                    max_value=3000,
-                    value=1500,
-                    step=50,
-                    key="exp_dgp_steps_ui",
-                    help="Tổng số lần đánh giá mạng GAN (chuẩn bảng gốc = 1500).",
-                )
+                st.markdown("**ILVR (Phụ lục H)**")
                 ilvr_steps = st.selectbox(
-                    "Bước ILVR (*) (tăng → mượt hơn)",
-                    [20, 100],
+                    "Bước ILVR (tăng → mượt hơn)",
+                    [20, 100, 250],
                     index=0,
+                    format_func=lambda s: {20: "20 bước (Phụ lục H)", 100: "100 bước (*)", 250: "250 bước (ILVR gốc)"}[s],
                     key="exp_ilvr_steps_ui",
-                    help="Phụ lục H: ILVR ≡ DDRM với η = η_b = 1, σ_y = 0.",
+                    help="Phụ lục H: ILVR ≡ DDRM với η = η_b = 1, σ_y = 0 (bản gốc Choi et al. 2021 dùng 250 bước).",
                 )
+                dgp_steps = 1500
+                st.caption("DGP đang khóa chờ checkpoint GAN 64×64 đủ (G + D) + Discriminator loss.")
 
         method_params = {
             "ddrm_steps": int(ddrm_steps),
             "ddrm_eta": float(ddrm_eta),
             "ddrm_etaB": float(ddrm_etaB),
+            "ddrm_theorem32": bool(ddrm_theorem32),
             "red_steps": int(red_steps),
             "red_lambda": float(red_lam),
             "snips_steps": int(snips_steps),
@@ -1744,19 +2366,33 @@ def render_ddrm_experiment_tab(
                 unsafe_allow_html=True,
             )
 
-        if "snips" in selected_method_ids and int(snips_steps) >= 1000 and ctx.device == "cpu" and len(selected_images) > 1:
-            st.warning(f"⏱️ SNIPS 1000 mốc trên CPU cho {len(selected_images)} ảnh sẽ chạy lâu — nên chọn MPS/CUDA ở Sidebar hoặc giảm số mốc thử nhanh.")
+        n_selected = len(selected_items)
+        can_dist = is_simulate and n_selected >= MIN_IMAGES_FOR_KID
+        dist_help = (
+            f"Tính KID (×10³) khi N ≥ {MIN_IMAGES_FOR_KID} và FID khi N ≥ {MIN_IMAGES_FOR_FID} "
+            f"bằng đúng `torch-fidelity` (TF Inception-v3) như paper DDRM."
+        )
+        enable_dist_metrics = st.checkbox(
+            f"📏 Tính KID (×10³) & FID chuẩn `torch-fidelity` ({'sẵn sàng' if can_dist else f'cần ≥ {MIN_IMAGES_FOR_KID} ảnh mô phỏng'})",
+            value=can_dist,
+            disabled=not can_dist,
+            key="exp_enable_dist_metrics",
+            help=dist_help,
+        )
+
+        if "snips" in selected_method_ids and int(snips_steps) >= 1000 and ctx.device == "cpu" and n_selected > 1:
+            st.warning(f"⏱️ SNIPS 1000 mốc trên CPU cho {n_selected:,} ảnh sẽ chạy lâu — nên chọn MPS/CUDA ở Sidebar hoặc giảm số mốc thử nhanh.")
 
         st.write("")
         run_btn = st.button(
-            f"🚀 Chạy đánh giá ({len(selected_method_ids)} phương pháp · {len(selected_images)} ảnh)",
+            f"🚀 Chạy đánh giá ({len(selected_method_ids)} phương pháp · {n_selected:,} ảnh · batch {int(batch_size)})",
             type="primary",
             width="stretch",
             disabled=len(selected_method_ids) == 0,
             key="exp_run_eval_btn",
         )
 
-    # ── RUN FAIR SINGLE-MEASUREMENT EVALUATION ───────────────────────────────
+    # ── RUN FAIR SINGLE-MEASUREMENT EVALUATION (BATCHED + TORCH-FIDELITY) ────
     if run_btn:
         exec_plan: List[Dict[str, Any]] = []
         for mid in selected_method_ids:
@@ -1813,179 +2449,262 @@ def render_ddrm_experiment_tab(
 
         pbar = st.progress(0.0)
         status_box = st.empty()
-        total_jobs = len(selected_images) * len(exec_plan)
-        done_jobs = 0
+        n_total_imgs = len(selected_items)
+        eff_batch = max(1, min(int(batch_size), n_total_imgs))
+        can_share_op = is_simulate or (task_id != "inpainting")
+        shared_op = (
+            build_task_operator(
+                task_id, task_params, config.data.channels, image_size, device, custom_mask=effective_mask
+            )
+            if can_share_op
+            else None
+        )
+        if not can_share_op:
+            eff_batch = 1
+
+        run_dist = bool(enable_dist_metrics and is_simulate and n_total_imgs >= MIN_IMAGES_FOR_KID)
+        total_chunks = (n_total_imgs + eff_batch - 1) // eff_batch
+        total_units = total_chunks * len(exec_plan) + (len(exec_plan) if run_dist else 0)
+        done_units = 0
 
         records: List[Dict[str, Any]] = []
         image_rows: List[Dict[str, Any]] = []
         color_gallery: Dict[str, List[Dict[str, Any]]] = {}
+        dist_metrics_by_display: Dict[str, Dict[str, Any]] = {}
+        actual_cond_str = f"{dataset_source_label} · {ctx.diffusion_ckpt_label} · {ctx.device.upper()}"
 
         try:
-            for img_idx, (img_name, img_pil) in enumerate(selected_images):
-                img_t01 = transforms.ToTensor()(img_pil).unsqueeze(0).to(device)
-                img_mask = custom_mask_np
-                if task_id == "inpainting" and not is_simulate and img_mask is None:
-                    img_mask = _infer_inp_mask_from_degraded(img_t01)
+            with tempfile.TemporaryDirectory(prefix="ddrm_eval_stream_") as stream_root:
+                orig_png_dir = os.path.join(stream_root, "orig")
+                job_png_dirs: Dict[str, str] = {}
+                if run_dist:
+                    os.makedirs(orig_png_dir, exist_ok=True)
+                    for j_i, job in enumerate(exec_plan):
+                        d_j = os.path.join(stream_root, f"m_{j_i:02d}")
+                        os.makedirs(d_j, exist_ok=True)
+                        job_png_dirs[job["run_key"]] = d_j
 
-                shared_meas = create_shared_measurement(
-                    clean_01=img_t01,
-                    image_name=img_name,
-                    task_id=task_id,
-                    task_params=task_params,
-                    config=config,
-                    device=device,
-                    measurement_seed=int(meas_seed) + img_idx,
-                    custom_mask=img_mask,
-                    simulate=is_simulate,
-                )
+                for chunk_start in range(0, n_total_imgs, eff_batch):
+                    chunk_items = selected_items[chunk_start : chunk_start + eff_batch]
+                    chunk_pils: List[Image.Image] = []
+                    chunk_meas: List[SharedMeasurement] = []
+                    chunk_row_entries: List[Optional[Dict[str, Any]]] = []
 
-                row_entry: Dict[str, Any] = {
-                    "image_name": img_name,
-                    "orig_pil": img_pil if is_simulate else None,
-                    "deg_pil": tensor01_to_pil(shared_meas.display_degraded_01),
-                    "method_entries": [],
-                }
-                color_gallery[img_name] = []
+                    for loc_idx, (img_name, img_src) in enumerate(chunk_items):
+                        g_idx = chunk_start + loc_idx
+                        img_pil = _load_pil_face(img_src, image_size, center_crop_square)
+                        chunk_pils.append(img_pil)
+                        img_t01 = transforms.ToTensor()(img_pil).unsqueeze(0).to(device)
+                        img_mask = custom_mask_np
+                        if task_id == "inpainting" and not is_simulate and img_mask is None:
+                            img_mask = _infer_inp_mask_from_degraded(img_t01)
 
-                for job in exec_plan:
-                    mid = job["method_id"]
-                    sp = job["spec"]
-                    job_seed = job["seed"]
-                    status_box.info(f"⏳ Ảnh {img_idx + 1}/{len(selected_images)} (`{img_name}`) · **{job['display_name']}**...")
-
-                    def _cb(step_i: int, step_n: int, _base=done_jobs, _tot=total_jobs, _lbl=job["display_name"]):
-                        frac = (_base + (step_i / max(1, step_n))) / max(1, _tot)
-                        pbar.progress(min(1.0, frac))
-                        status_box.info(f"⏳ Ảnh {img_idx + 1}/{len(selected_images)} · **{_lbl}**: bước {step_i}/{step_n}")
-
-                    if mid == "baseline":
-                        mres = run_baseline(shared_meas, config, task_params, seed=job_seed)
-                        used_ckpt = "Không dùng checkpoint"
-                    elif mid == "ddrm":
-                        mres = run_ddrm(
-                            shared_meas, model, config, device,
-                            timesteps=job["ddrm_steps"], eta=float(ddrm_eta), etaB=float(ddrm_etaB),
-                            seed=job_seed, method_id="ddrm", progress_cb=_cb,
+                        sm = create_shared_measurement(
+                            clean_01=img_t01,
+                            image_name=img_name,
+                            task_id=task_id,
+                            task_params=task_params,
+                            config=config,
+                            device=device,
+                            measurement_seed=int(meas_seed) + g_idx,
+                            custom_mask=img_mask,
+                            simulate=is_simulate,
+                            precomputed_operator=shared_op,
                         )
-                        used_ckpt = os.path.basename(ctx.diffusion_ckpt_path)
-                    elif mid == "ddrm_cc":
-                        mres = run_ddrm(
-                            shared_meas, cc_model, config, device,
-                            timesteps=job["ddrm_steps"], eta=float(ddrm_eta), etaB=float(ddrm_etaB),
-                            seed=job_seed, cls_fn=cc_cls_fn, class_label=ctx.cc_class_label,
-                            method_id="ddrm_cc", progress_cb=_cb,
+                        chunk_meas.append(sm)
+                        if run_dist:
+                            _save_tensor01_png(sm.clean_01, os.path.join(orig_png_dir, f"{g_idx:06d}.png"))
+
+                        if g_idx < int(preview_limit):
+                            re_dict: Dict[str, Any] = {
+                                "image_name": img_name,
+                                "orig_pil": img_pil if is_simulate else None,
+                                "deg_pil": tensor01_to_pil(sm.display_degraded_01),
+                                "method_entries": [],
+                            }
+                            chunk_row_entries.append(re_dict)
+                            color_gallery[img_name] = []
+                        else:
+                            chunk_row_entries.append(None)
+
+                    for job in exec_plan:
+                        mid = job["method_id"]
+                        sp = job["spec"]
+                        job_seed = int(job["seed"]) + chunk_start
+                        batch_lbl = (
+                            f"Ảnh {chunk_start + 1}–{chunk_start + len(chunk_items)}/{n_total_imgs}"
+                            if len(chunk_items) > 1
+                            else f"Ảnh {chunk_start + 1}/{n_total_imgs} (`{chunk_items[0][0]}`)"
                         )
-                        used_ckpt = os.path.basename(ctx.cc_ckpt_path)
-                    elif mid == "red_sd":
-                        mres = run_red_sd(
-                            shared_meas, model, config, device,
-                            num_iters=int(red_steps), lam=float(red_lam), seed=job_seed, progress_cb=_cb,
+                        status_box.info(f"⏳ {batch_lbl} · **{job['display_name']}**...")
+
+                        def _cb(step_i: int, step_n: int, _base=done_units, _tot=total_units, _lbl=job["display_name"], _bl=batch_lbl):
+                            frac = (_base + (step_i / max(1, step_n))) / max(1, _tot)
+                            pbar.progress(min(1.0, frac))
+                            status_box.info(f"⏳ {_bl} · **{_lbl}**: bước {step_i}/{step_n}")
+
+                        if mid == "baseline":
+                            mres_list = [run_baseline(m_i, config, task_params, seed=job_seed) for m_i in chunk_meas]
+                            used_ckpt = "Không dùng checkpoint"
+                        elif mid == "h_pinv":
+                            mres_list = [run_h_pinv(m_i, config, seed=job_seed) for m_i in chunk_meas]
+                            used_ckpt = "Không dùng checkpoint"
+                        elif mid == "ddrm":
+                            mres_list = run_ddrm_batch(
+                                chunk_meas, model, config, device,
+                                timesteps=job["ddrm_steps"], eta=float(ddrm_eta), etaB=float(ddrm_etaB),
+                                seed=job_seed, method_id="ddrm", progress_cb=_cb,
+                                theorem32_schedule=bool(ddrm_theorem32),
+                            )
+                            used_ckpt = os.path.basename(ctx.diffusion_ckpt_path)
+                        elif mid == "ddrm_cc":
+                            mres_list = run_ddrm_batch(
+                                chunk_meas, cc_model, config, device,
+                                timesteps=job["ddrm_steps"], eta=float(ddrm_eta), etaB=float(ddrm_etaB),
+                                seed=job_seed, cls_fn=cc_cls_fn, class_label=ctx.cc_class_label,
+                                method_id="ddrm_cc", progress_cb=_cb,
+                                theorem32_schedule=bool(ddrm_theorem32),
+                            )
+                            used_ckpt = os.path.basename(ctx.cc_ckpt_path)
+                        elif mid == "red_sd":
+                            mres_list = run_red_sd_batch(
+                                chunk_meas, model, config, device,
+                                num_iters=int(red_steps), lam=float(red_lam), seed=job_seed, progress_cb=_cb,
+                            )
+                            used_ckpt = os.path.basename(ctx.diffusion_ckpt_path)
+                        elif mid == "snips":
+                            mres_list = run_snips_batch(
+                                chunk_meas, model, config, device,
+                                timesteps=int(snips_steps), tau=int(snips_tau), c_param=float(snips_c),
+                                seed=job_seed, progress_cb=_cb,
+                            )
+                            used_ckpt = os.path.basename(ctx.diffusion_ckpt_path)
+                        elif mid == "mmse_1step":
+                            mres_list = run_mmse_1step_batch(chunk_meas, model, config, device, seed=job_seed)
+                            used_ckpt = os.path.basename(ctx.diffusion_ckpt_path)
+                        elif mid == "ilvr":
+                            mres_list = run_ilvr_batch(
+                                chunk_meas, model, config, device,
+                                timesteps=int(ilvr_steps), seed=job_seed, progress_cb=_cb,
+                            )
+                            used_ckpt = os.path.basename(ctx.diffusion_ckpt_path)
+                        else:
+                            raise ValueError(f"Unsupported or locked method_id: {mid}")
+
+                        for loc_idx, (sm, mres, row_entry) in enumerate(zip(chunk_meas, mres_list, chunk_row_entries)):
+                            g_idx = chunk_start + loc_idx
+                            img_name = sm.image_name
+                            if run_dist:
+                                _save_tensor01_png(
+                                    mres.restored_01,
+                                    os.path.join(job_png_dirs[job["run_key"]], f"{g_idx:06d}.png"),
+                                )
+
+                            psnr_val = compute_psnr(mres.restored_01, sm.clean_01) if is_simulate else None
+                            ssim_val = compute_ssim(mres.restored_01, sm.clean_01) if is_simulate else None
+                            s_per_it = round(mres.elapsed_sec / mres.nfes, 5) if mres.nfes > 0 else None
+
+                            miss_psnr, miss_mse, miss_mae = None, None, None
+                            if task_id == "inpainting" and is_simulate:
+                                mm = compute_inpainting_missing_metrics(
+                                    mres.restored_01, sm.clean_01, sm.op_meta["mask_np"]
+                                )
+                                miss_psnr, miss_mse, miss_mae = mm["missing_psnr"], mm["missing_mse"], mm["missing_mae"]
+
+                            ref_note = sp.paper_ref_condition or sp.qualitative_only_note or "Nhóm tự đo (*)."
+
+                            records.append({
+                                "image_name": img_name,
+                                "task_id": task_id,
+                                "task_name": t_info["name"],
+                                "H_config": sm.op_meta["summary"],
+                                "method_id": mid,
+                                "method_display": job["display_name"],
+                                "source_label": sp.source_label,
+                                "actual_condition": actual_cond_str,
+                                "sigma_y_01": sm.sigma_y_01,
+                                "sigma_0_m11": sm.sigma_0_m11,
+                                "empirical_noise_std_01": round(sm.empirical_noise_std_01, 5),
+                                "measurement_seed": sm.measurement_seed,
+                                "sampler_seed": job_seed,
+                                "checkpoint": used_ckpt,
+                                "device": ctx.device,
+                                "nfes": mres.nfes,
+                                "runtime_sec": round(mres.elapsed_sec, 4),
+                                "sec_per_nfe": s_per_it,
+                                "psnr": round(psnr_val, 3) if psnr_val is not None else None,
+                                "ssim": round(ssim_val, 4) if ssim_val is not None else None,
+                                "missing_psnr_ext": round(miss_psnr, 3) if miss_psnr is not None else None,
+                                "missing_mse_ext": round(miss_mse, 6) if miss_mse is not None else None,
+                                "missing_mae_ext": round(miss_mae, 5) if miss_mae is not None else None,
+                                "paper_ref_table": sp.paper_ref_table,
+                                "paper_ref_psnr": sp.paper_ref.get("psnr") if sp.paper_ref else None,
+                                "paper_ref_ssim": sp.paper_ref.get("ssim") if sp.paper_ref else None,
+                                "paper_ref_kid": sp.paper_ref.get("kid") if sp.paper_ref else None,
+                                "paper_ref_fid": sp.paper_ref.get("fid") if sp.paper_ref else None,
+                                "paper_ref_nfes": sp.paper_ref.get("nfes") if sp.paper_ref else None,
+                                "paper_ref_note": ref_note,
+                            })
+
+                            if row_entry is not None:
+                                out_pil = tensor01_to_pil(mres.restored_01)
+                                me_dict = {
+                                    "method_id": mid,
+                                    "run_key": job["run_key"],
+                                    "name": job["display_name"],
+                                    "source_label": sp.source_label,
+                                    "source_kind": sp.source_kind,
+                                    "pil": out_pil,
+                                    "tensor_01": mres.restored_01.detach().cpu(),
+                                    "psnr": psnr_val,
+                                    "ssim": ssim_val,
+                                    "missing_psnr_ext": miss_psnr,
+                                    "missing_mse_ext": miss_mse,
+                                    "nfes": mres.nfes,
+                                    "runtime": mres.elapsed_sec,
+                                    "sec_per_nfe": s_per_it,
+                                    "seed": job_seed,
+                                    "details": mres.details,
+                                }
+                                row_entry["method_entries"].append(me_dict)
+                                if job["is_color_variant"]:
+                                    color_gallery[img_name].append(me_dict)
+
+                        done_units += 1
+                        pbar.progress(min(1.0, done_units / max(1, total_units)))
+
+                    for re_dict in chunk_row_entries:
+                        if re_dict is not None:
+                            image_rows.append(re_dict)
+
+                # Compute exact KID x 10^3 and FID via torch-fidelity (official TF Inception-v3)
+                if run_dist:
+                    for job in exec_plan:
+                        status_box.info(
+                            f"📏 Đang tính KID/FID (`torch-fidelity`) cho **{job['display_name']}** trên {n_total_imgs:,} ảnh..."
                         )
-                        used_ckpt = os.path.basename(ctx.diffusion_ckpt_path)
-                    elif mid == "snips":
-                        mres = run_snips(
-                            shared_meas, model, config, device,
-                            timesteps=int(snips_steps), tau=int(snips_tau), c_param=float(snips_c),
-                            seed=job_seed, progress_cb=_cb,
+                        dm = compute_distribution_metrics_from_dirs(
+                            orig_dir=orig_png_dir,
+                            rest_dir=job_png_dirs[job["run_key"]],
+                            n_images=n_total_imgs,
+                            use_cuda=(ctx.device == "cuda"),
                         )
-                        used_ckpt = os.path.basename(ctx.diffusion_ckpt_path)
-                    elif mid == "mmse_1step":
-                        mres = run_mmse_1step(shared_meas, model, config, device, seed=job_seed)
-                        used_ckpt = os.path.basename(ctx.diffusion_ckpt_path)
-                    elif mid == "ilvr":
-                        mres = run_ilvr(
-                            shared_meas, model, config, device,
-                            timesteps=int(ilvr_steps), seed=job_seed, progress_cb=_cb,
-                        )
-                        used_ckpt = os.path.basename(ctx.diffusion_ckpt_path)
-                    elif mid == "dgp":
-                        mres = run_dgp(
-                            shared_meas, gan_ckpt_path=ctx.gan_ckpt_path, gan_arch=ctx.gan_arch,
-                            gan_image_size=ctx.gan_image_size, config=config, device=device,
-                            total_nfes=int(dgp_steps), class_label=ctx.gan_class_label,
-                            seed=job_seed, progress_cb=_cb,
-                        )
-                        used_ckpt = os.path.basename(ctx.gan_ckpt_path)
-                    else:
-                        raise ValueError(f"Unsupported method_id: {mid}")
+                        dist_metrics_by_display[job["display_name"]] = dm
+                        done_units += 1
+                        pbar.progress(min(1.0, done_units / max(1, total_units)))
 
-                    psnr_val = compute_psnr(mres.restored_01, shared_meas.clean_01) if is_simulate else None
-                    ssim_val = compute_ssim(mres.restored_01, shared_meas.clean_01) if is_simulate else None
-
-                    miss_psnr, miss_mse, miss_mae = None, None, None
-                    if task_id == "inpainting" and is_simulate:
-                        mm = compute_inpainting_missing_metrics(
-                            mres.restored_01, shared_meas.clean_01, shared_meas.op_meta["mask_np"]
-                        )
-                        miss_psnr, miss_mse, miss_mae = mm["missing_psnr"], mm["missing_mse"], mm["missing_mae"]
-
-                    ref_note = sp.paper_ref_condition or sp.qualitative_only_note or "Nhóm tự đo (*)."
-
-                    records.append({
-                        "image_name": img_name,
-                        "task_id": task_id,
-                        "task_name": t_info["name"],
-                        "H_config": shared_meas.op_meta["summary"],
-                        "method_id": mid,
-                        "method_display": job["display_name"],
-                        "source_label": sp.source_label,
-                        "actual_condition": ctx.summary_badge(),
-                        "sigma_y_01": shared_meas.sigma_y_01,
-                        "sigma_0_m11": shared_meas.sigma_0_m11,
-                        "empirical_noise_std_01": round(shared_meas.empirical_noise_std_01, 5),
-                        "measurement_seed": shared_meas.measurement_seed,
-                        "sampler_seed": job_seed,
-                        "checkpoint": used_ckpt,
-                        "device": ctx.device,
-                        "nfes": mres.nfes,
-                        "runtime_sec": round(mres.elapsed_sec, 4),
-                        "psnr": round(psnr_val, 3) if psnr_val is not None else None,
-                        "ssim": round(ssim_val, 4) if ssim_val is not None else None,
-                        "missing_psnr_ext": round(miss_psnr, 3) if miss_psnr is not None else None,
-                        "missing_mse_ext": round(miss_mse, 6) if miss_mse is not None else None,
-                        "missing_mae_ext": round(miss_mae, 5) if miss_mae is not None else None,
-                        "paper_ref_table": sp.paper_ref_table,
-                        "paper_ref_psnr": sp.paper_ref.get("psnr") if sp.paper_ref else None,
-                        "paper_ref_ssim": sp.paper_ref.get("ssim") if sp.paper_ref else None,
-                        "paper_ref_kid": sp.paper_ref.get("kid") if sp.paper_ref else None,
-                        "paper_ref_nfes": sp.paper_ref.get("nfes") if sp.paper_ref else None,
-                        "paper_ref_note": ref_note,
-                    })
-
-                    out_pil = tensor01_to_pil(mres.restored_01)
-                    me_dict = {
-                        "method_id": mid,
-                        "run_key": job["run_key"],
-                        "name": job["display_name"],
-                        "source_label": sp.source_label,
-                        "source_kind": sp.source_kind,
-                        "pil": out_pil,
-                        "tensor_01": mres.restored_01.detach().cpu(),
-                        "psnr": psnr_val,
-                        "ssim": ssim_val,
-                        "missing_psnr_ext": miss_psnr,
-                        "missing_mse_ext": miss_mse,
-                        "nfes": mres.nfes,
-                        "runtime": mres.elapsed_sec,
-                        "seed": job_seed,
-                        "details": mres.details,
-                    }
-                    row_entry["method_entries"].append(me_dict)
-                    if job["is_color_variant"]:
-                        color_gallery[img_name].append(me_dict)
-
-                    done_jobs += 1
-                    pbar.progress(min(1.0, done_jobs / max(1, total_jobs)))
-
-                image_rows.append(row_entry)
-
-            status_box.success(f"✅ Hoàn tất {len(exec_plan)} phương pháp trên {len(selected_images)} ảnh (cùng phép đo $y_0$).")
+            status_box.success(
+                f"✅ Hoàn tất {len(exec_plan)} phương pháp trên **{n_total_imgs:,} ảnh** (cùng phép đo $y_0$)."
+            )
 
             config_payload = {
                 "timestamp": datetime.datetime.now().isoformat(timespec="seconds"),
-                "actual_condition": ctx.summary_badge(),
-                "dataset_label": ctx.dataset_label,
+                "actual_condition": actual_cond_str,
+                "dataset_label": dataset_source_label,
                 "image_size": image_size,
+                "n_images": n_total_imgs,
+                "batch_size": eff_batch,
+                "center_crop_square": bool(center_crop_square),
                 "device": ctx.device,
                 "diffusion_checkpoint": ctx.diffusion_ckpt_path,
                 "cc_checkpoint": ctx.cc_ckpt_path or None,
@@ -1996,6 +2715,9 @@ def render_ddrm_experiment_tab(
                 "task_params": task_params,
                 "H_summary": preview_meas.op_meta["summary"],
                 "intensity_domain": {"pixel_domain": "[0, 1]", "model_domain": "[-1, 1]", "sigma_0_relation": "sigma_0 = 2 * sigma_y"},
+                "ssim_protocol": "Wang et al. (2004) valid convolution (padding=0, window=11, sigma=1.5)",
+                "perceptual_metrics_protocol": "torch-fidelity (TF Inception-v3)" if run_dist else "skipped",
+                "distribution_metrics": dist_metrics_by_display,
                 "simulate_mode": is_simulate,
                 "measurement_seed": int(meas_seed),
                 "sampler_seed": int(sampler_seed),
@@ -2010,15 +2732,15 @@ def render_ddrm_experiment_tab(
                     }
                     for j in exec_plan
                 ],
-                "images": [name for name, _ in selected_images],
+                "images_preview": [name for name, _ in selected_items[:20]],
             }
 
             per_image_df = build_per_image_dataframe(records)
-            summary_df = build_task_summary_dataframe(records)
+            summary_df = build_task_summary_dataframe(records, dist_metrics_by_display=dist_metrics_by_display)
             comp_png = build_comparison_figure_png(
                 image_rows=image_rows,
-                title=f"DDRM: {t_info['short']} ({t_src_label}) | σ_y={float(task_params.get('sigma_y', 0.0)):.3f}",
-                subtitle=f"Thực tế: {ctx.summary_badge()} | {preview_meas.op_meta['summary']}",
+                title=f"DDRM: {t_info['short']} ({t_src_label}) | N={n_total_imgs} | σ_y={float(task_params.get('sigma_y', 0.0)):.3f}",
+                subtitle=f"Thực tế: {actual_cond_str} | {preview_meas.op_meta['summary']}",
                 cell_size=max(128, min(image_size * zoom_factor, 192)),
             )
             zip_bytes = build_report_zip_bytes(per_image_df, summary_df, config_payload, comp_png, image_rows)
@@ -2028,11 +2750,13 @@ def render_ddrm_experiment_tab(
                 "task_name": t_info["name"],
                 "task_provenance": t_src_label,
                 "task_provenance_kind": t_src_kind,
-                "actual_condition": ctx.summary_badge(),
+                "actual_condition": actual_cond_str,
+                "n_total_imgs": n_total_imgs,
                 "is_simulate": is_simulate,
                 "records": records,
                 "per_image_df": per_image_df,
                 "summary_df": summary_df,
+                "dist_metrics": dist_metrics_by_display,
                 "image_rows": image_rows,
                 "color_gallery": color_gallery,
                 "config_payload": config_payload,
@@ -2043,12 +2767,37 @@ def render_ddrm_experiment_tab(
             status_box.error(f"❌ Lỗi khi chạy thực nghiệm: {exc}")
             st.exception(exc)
 
-    # ── BOTTOM CLEAN 2-TAB WORKSPACE: RESULTS vs H ANALYZER ──────────────────
-    sub_res, sub_h = st.tabs(["📊 Kết quả & Xuất báo cáo", "🔬 Phân tích toán tử H"])
+    # ── BOTTOM CLEAN 3-TAB WORKSPACE: RESULTS | ABLATIONS & FIG 9 | H ANALYZER ─
+    sub_res, sub_ab, sub_h = st.tabs([
+        "📊 Kết quả & Xuất báo cáo",
+        "🎛️ Ablation & Đa dạng (Bảng 3, 4 · Hình 9)",
+        "🔬 Phân tích toán tử H",
+    ])
 
     with sub_h:
         with st.container(border=True):
             _render_h_visualizer_section(preview_meas, config, zoom_factor)
+
+    with sub_ab:
+        with st.container(border=True):
+            _render_ablation_and_diversity_tab(
+                selected_items=selected_items,
+                center_crop_square=center_crop_square,
+                primary_meas=preview_meas,
+                primary_pil=primary_pil,
+                task_id=task_id,
+                task_params=task_params,
+                config=config,
+                model=model,
+                ctx=ctx,
+                device=device,
+                meas_seed=int(meas_seed),
+                sampler_seed=int(sampler_seed),
+                batch_size=int(batch_size),
+                is_simulate=is_simulate,
+                effective_mask=effective_mask,
+                zoom_factor=zoom_factor,
+            )
 
     with sub_res:
         if "ddrm_exp_run" not in st.session_state:
@@ -2056,24 +2805,37 @@ def render_ddrm_experiment_tab(
             return
 
         run_data = st.session_state["ddrm_exp_run"]
+        n_run_imgs = int(run_data.get("n_total_imgs", len(run_data["image_rows"])))
         st.markdown(
             f'<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:6px;">'
             f'<span style="font-size:15px;font-weight:800;color:#0F172A;">{run_data["task_name"]}</span>'
             f'{_badge_html(run_data["task_provenance"], run_data["task_provenance_kind"])}'
-            f'<span style="font-size:12px;color:#475569;">· {run_data["actual_condition"]}</span>'
+            f'<span style="font-size:12px;color:#475569;">· {run_data["actual_condition"]} · N = {n_run_imgs:,}</span>'
             f'</div>',
             unsafe_allow_html=True,
         )
 
-        if run_data["task_provenance_kind"] == "paper_figure":
-            st.caption("📌 Paper chỉ minh họa định tính cho cấu hình này; PSNR/SSIM dưới đây do nhóm tự đo.")
+        st.caption(
+            "📌 Các phương pháp trong bảng được so sánh công bằng trên **cùng tập ảnh khuôn mặt 64×64 và cùng phép đo y₀** "
+            "(SSIM chuẩn Wang-2004 `valid` conv; KID/FID chuẩn `torch-fidelity` khi N đủ ngưỡng). "
+            "Cột mốc Paper (ImageNet 256×256) chỉ mang tính đối chiếu xu hướng vì khác độ phân giải và tỷ lệ kernel."
+        )
         if not run_data["is_simulate"]:
-            st.caption("ℹ️ Chế độ khôi phục trực tiếp không có ảnh gốc sạch để tính PSNR/SSIM.")
+            st.caption("ℹ️ Chế độ khôi phục trực tiếp không có ảnh gốc sạch để tính PSNR/SSIM/KID/FID.")
 
         # Summary Table
         st.dataframe(run_data["summary_df"], width="stretch", hide_index=True)
 
-        # Visual comparison strip
+        # Interactive Perception-Distortion & Speed-Quality Altair Charts
+        if run_data["is_simulate"]:
+            _render_tradeoff_charts(run_data["summary_df"])
+
+        # Visual comparison strip (capped at preview_limit so 1,000-3,000 runs stay snappy)
+        if n_run_imgs > len(run_data["image_rows"]):
+            st.caption(
+                f"🖼️ Đang hiển thị lưới ảnh cho **{len(run_data['image_rows'])} / {n_run_imgs:,}** ảnh đại diện; "
+                "toàn bộ PSNR/SSIM/KID/FID/NFEs/`s/it` ở bảng trên được tính đầy đủ trên 100% ảnh."
+            )
         comp_w = min(max(image_size * zoom_factor, 140), 210)
         for row in run_data["image_rows"]:
             st.markdown(f"**🖼️ `{row['image_name']}`**")
@@ -2084,7 +2846,8 @@ def render_ddrm_experiment_tab(
             for me in row["method_entries"]:
                 psnr_s = f"PSNR `{me['psnr']:.2f}` dB" if me["psnr"] is not None else "N/A"
                 ssim_s = f"SSIM `{me['ssim']:.3f}`" if me["ssim"] is not None else ""
-                foot = f"{psnr_s} · {ssim_s} · `{me['nfes']}` NFEs · `{me['runtime']:.2f}s`"
+                sit_s = f" · `{me['sec_per_nfe']:.3f} s/it`" if me.get("sec_per_nfe") is not None else ""
+                foot = f"{psnr_s} · {ssim_s} · `{me['nfes']}` NFEs · `{me['runtime']:.2f}s`{sit_s}"
                 if me.get("missing_psnr_ext") is not None:
                     foot += f"  \nVùng mất (*): `{me['missing_psnr_ext']:.2f}` dB"
                 if me["method_id"] == "mmse_1step" and "matched_t" in me.get("details", {}):

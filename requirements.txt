@@ -4,4 +4,8 @@ streamlit
 pyyaml
 pillow
 numpy
+pandas
+altair
+scipy
+torch-fidelity
 tqdm

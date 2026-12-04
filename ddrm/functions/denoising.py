@@ -23,6 +23,7 @@ def efficient_generalized_steps(
     classes=None,
     progress_cb=None,
     use_tqdm=True,
+    theorem32_schedule=False,
 ):
     with torch.no_grad():
         #setup vectors used in the algorithm
@@ -104,15 +105,35 @@ def efficient_generalized_steps(
             cond_before = torch.hstack((cond_before_lite, falses))
             cond_after = torch.hstack((cond_after_lite, falses))
 
-            std_nextC = sigma_next * etaC
+            eff_etaA = 1.0 if theorem32_schedule else etaA
+            eff_etaC = 1.0 if theorem32_schedule else etaC
+
+            std_nextC = sigma_next * eff_etaC
             sigma_tilde_nextC = torch.sqrt((sigma_next ** 2 - std_nextC ** 2).clamp_min(0.0))
 
-            std_nextA = sigma_next * etaA
+            std_nextA = sigma_next * eff_etaA
             sigma_tilde_nextA = torch.sqrt((sigma_next ** 2 - std_nextA ** 2).clamp_min(0.0))
-            
-            diff_sigma_t_nextB = torch.sqrt(
-                (sigma_next ** 2 - (sigma_0 ** 2) / (singulars[cond_before_lite] ** 2) * (etaB ** 2)).clamp_min(0.0)
-            )
+
+            if cond_before_lite.any():
+                if theorem32_schedule:
+                    # Theorem 3.2 (exact ELBO equivalence to DDPM/DDIM):
+                    # eta = 1 and eta_b(t, s_i) = 2 * sigma_t^2 / (sigma_t^2 + sigma_y^2 / s_i^2)
+                    sig_t_sq = sigma_next ** 2
+                    sig_y_over_s_sq = (sigma_0 ** 2) / (singulars[cond_before_lite] ** 2)
+                    denom_th32 = (sig_t_sq + sig_y_over_s_sq).clamp_min(1e-12)
+                    etaB_eff = (2.0 * sig_t_sq / denom_th32).view(1, -1)
+                    # Exact identity: sqrt(a - b * (2a/(a+b))^2) = sqrt(a) * |a - b| / (a + b)
+                    diff_sigma_t_nextB = (
+                        sigma_next * (sig_t_sq - sig_y_over_s_sq).abs() / denom_th32
+                    ).view(1, -1)
+                else:
+                    etaB_eff = etaB
+                    diff_sigma_t_nextB = torch.sqrt(
+                        (sigma_next ** 2 - (sigma_0 ** 2) / (singulars[cond_before_lite] ** 2) * (etaB ** 2)).clamp_min(0.0)
+                    ).view(1, -1)
+            else:
+                etaB_eff = etaB
+                diff_sigma_t_nextB = None
 
             #missing pixels
             Vt_xt_mod_next = V_t_x0 + sigma_tilde_nextC * H_funcs.Vt(et) + std_nextC * torch.randn_like(V_t_x0)
@@ -128,8 +149,8 @@ def efficient_generalized_steps(
             #noisier than y (before)
             if cond_before_lite.any():
                 Vt_xt_mod_next[:, cond_before] = (
-                    Sig_inv_U_t_y[:, cond_before_lite] * etaB
-                    + (1 - etaB) * V_t_x0[:, cond_before]
+                    Sig_inv_U_t_y[:, cond_before_lite] * etaB_eff
+                    + (1.0 - etaB_eff) * V_t_x0[:, cond_before]
                     + diff_sigma_t_nextB * torch.randn_like(U_t_y)[:, cond_before_lite]
                 )
 

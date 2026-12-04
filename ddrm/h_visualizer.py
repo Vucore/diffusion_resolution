@@ -631,6 +631,7 @@ def build_per_image_dataframe(records: List[Dict[str, Any]]) -> pd.DataFrame:
         "device",
         "nfes",
         "runtime_sec",
+        "sec_per_nfe",
         "psnr",
         "ssim",
         "missing_psnr_ext",
@@ -640,6 +641,7 @@ def build_per_image_dataframe(records: List[Dict[str, Any]]) -> pd.DataFrame:
         "paper_ref_psnr",
         "paper_ref_ssim",
         "paper_ref_kid",
+        "paper_ref_fid",
         "paper_ref_nfes",
         "paper_ref_note",
     ]
@@ -652,11 +654,20 @@ def build_per_image_dataframe(records: List[Dict[str, Any]]) -> pd.DataFrame:
     return df[cols]
 
 
-def build_task_summary_dataframe(records: List[Dict[str, Any]]) -> pd.DataFrame:
-    """Aggregates metrics per method (preserving source_label & exact paper ref columns)."""
+def build_task_summary_dataframe(
+    records: List[Dict[str, Any]],
+    dist_metrics_by_display: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> pd.DataFrame:
+    """
+    Aggregates metrics per method (preserving source_label, exact paper ref columns,
+    s/it from Appendix G, and optional torch-fidelity KID x 10^3 / FID).
+    """
     if not records:
         return pd.DataFrame()
     df = build_per_image_dataframe(records)
+    dist_map = dist_metrics_by_display or {}
+    has_dist_kid = any(v.get("kid_x1e3") is not None for v in dist_map.values())
+    has_dist_fid = any(v.get("fid") is not None for v in dist_map.values())
     rows = []
     # Preserve insertion order of methods
     seen_order = list(dict.fromkeys(df["method_display"].tolist()))
@@ -666,6 +677,10 @@ def build_task_summary_dataframe(records: List[Dict[str, Any]]) -> pd.DataFrame:
         n = len(sub)
         psnr_vals = sub["psnr"].dropna().astype(float)
         ssim_vals = sub["ssim"].dropna().astype(float)
+        nfes_mean = float(sub["nfes"].mean())
+        rt_mean = float(sub["runtime_sec"].mean())
+        s_per_it = round(rt_mean / nfes_mean, 4) if nfes_mean > 0 else None
+        dm = dist_map.get(m_disp, {})
         row: Dict[str, Any] = {
             "Phương pháp": m_disp,
             "Nguồn thí nghiệm": first["source_label"],
@@ -675,9 +690,16 @@ def build_task_summary_dataframe(records: List[Dict[str, Any]]) -> pd.DataFrame:
             "PSNR ±": round(float(psnr_vals.std(ddof=0)), 2) if len(psnr_vals) > 1 else 0.0,
             "SSIM TB": round(float(ssim_vals.mean()), 4) if len(ssim_vals) else None,
             "SSIM ±": round(float(ssim_vals.std(ddof=0)), 4) if len(ssim_vals) > 1 else 0.0,
-            "NFEs TB": int(round(float(sub["nfes"].mean()))),
-            "Thời gian TB (s)": round(float(sub["runtime_sec"].mean()), 3),
         }
+        if has_dist_kid or dm:
+            row["KID (×10³)"] = dm.get("kid_x1e3")
+            if dm.get("kid_std_x1e3") is not None:
+                row["KID ±"] = dm.get("kid_std_x1e3")
+        if has_dist_fid:
+            row["FID"] = dm.get("fid")
+        row["NFEs TB"] = int(round(nfes_mean))
+        row["Thời gian TB (s)"] = round(rt_mean, 3)
+        row["Tốc độ (s/it)"] = s_per_it
         if sub["missing_psnr_ext"].notna().any():
             row["PSNR vùng mất (*) (dB)"] = round(float(sub["missing_psnr_ext"].dropna().mean()), 2)
             row["MSE vùng mất (*)"] = round(float(sub["missing_mse_ext"].dropna().mean()), 5)
@@ -685,8 +707,14 @@ def build_task_summary_dataframe(records: List[Dict[str, Any]]) -> pd.DataFrame:
         row["Paper PSNR"] = f"{float(first['paper_ref_psnr']):.2f}" if pd.notna(first["paper_ref_psnr"]) else "—"
         row["Paper SSIM"] = f"{float(first['paper_ref_ssim']):.2f}" if pd.notna(first["paper_ref_ssim"]) else "—"
         row["Paper KID"] = f"{float(first['paper_ref_kid']):.2f}" if pd.notna(first["paper_ref_kid"]) else "—"
+        row["Paper FID"] = f"{float(first['paper_ref_fid']):.2f}" if pd.notna(first["paper_ref_fid"]) else "—"
         row["Paper NFEs"] = str(int(first["paper_ref_nfes"])) if pd.notna(first["paper_ref_nfes"]) else "—"
-        row["Ghi chú đối chiếu"] = str(first["paper_ref_note"]) if pd.notna(first["paper_ref_note"]) else ""
+        note_parts = []
+        if pd.notna(first["paper_ref_note"]) and str(first["paper_ref_note"]).strip():
+            note_parts.append(str(first["paper_ref_note"]).strip())
+        if dm.get("note"):
+            note_parts.append(str(dm["note"]))
+        row["Ghi chú đối chiếu"] = " | ".join(note_parts)
         rows.append(row)
     return pd.DataFrame(rows)
 
@@ -781,6 +809,60 @@ def build_comparison_figure_png(
             draw.text((cx + 4, ry + cell_size + 4), f"PSNR {psnr_str} | SSIM {ssim_str}", fill=(15, 23, 42), font=font)
             draw.text((cx + 4, ry + cell_size + 20), f"NFEs: {me['nfes']} | {me['runtime']:.2f}s", fill=(100, 116, 139), font=font)
             col_cursor += 1
+
+    buf = io.BytesIO()
+    canvas.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def build_diversity_figure_png(
+    orig_pil: Optional[Image.Image],
+    deg_pil: Image.Image,
+    sample_entries: List[Dict[str, Any]],
+    mean_pil: Image.Image,
+    std_pil: Image.Image,
+    title: str,
+    subtitle: str,
+    cell_size: int = 148,
+) -> bytes:
+    """
+    Renders a Figure 9-style posterior diversity strip PNG:
+    [Orig x (if sim)] | [Shared y] | [Sample 1 .. K] | [Mean] | [Std x 4]
+    """
+    items: List[Tuple[str, Image.Image, str]] = []
+    if orig_pil is not None:
+        items.append(("Ảnh gốc x", orig_pil, "Ground Truth"))
+    items.append(("Phép đo y", deg_pil, "Đầu vào chung"))
+    for idx, se in enumerate(sample_entries):
+        psnr_s = f"{se['psnr']:.2f}dB" if se.get("psnr") is not None else ""
+        items.append((f"Mẫu #{idx + 1} (s={se['seed']})", se["pil"], psnr_s))
+    items.append((f"Mean ({len(sample_entries)} mẫu)", mean_pil, "Trung bình hậu nghiệm"))
+    items.append(("Std × 4", std_pil, "Độ bất định (×4)"))
+
+    pad = 12
+    header_h = 62
+    cap_h = 34
+    n_cols = len(items)
+    total_w = pad + n_cols * (cell_size + pad)
+    total_h = header_h + cell_size + cap_h + 2 * pad
+
+    canvas = Image.new("RGB", (total_w, total_h), (248, 250, 252))
+    draw = ImageDraw.Draw(canvas)
+    font_title = _get_unicode_font(14)
+    font = _get_unicode_font(11)
+
+    draw.rectangle([0, 0, total_w, header_h], fill=(15, 23, 42))
+    draw.text((pad, 10), title[:140], fill=(255, 255, 255), font=font_title)
+    draw.text((pad, 34), subtitle[:160], fill=(148, 163, 184), font=font)
+
+    ry = header_h + pad
+    for ci, (lbl, pil_im, sub_lbl) in enumerate(items):
+        cx = pad + ci * (cell_size + pad)
+        canvas.paste(pil_im.resize((cell_size, cell_size), Image.NEAREST), (cx, ry))
+        draw.rectangle([cx, ry, cx + cell_size, ry + cell_size], outline=(203, 213, 225))
+        draw.text((cx + 3, ry + cell_size + 4), lbl[:22], fill=(15, 23, 42), font=font)
+        if sub_lbl:
+            draw.text((cx + 3, ry + cell_size + 19), sub_lbl[:22], fill=(100, 116, 139), font=font)
 
     buf = io.BytesIO()
     canvas.save(buf, format="PNG")

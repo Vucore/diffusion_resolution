@@ -1530,14 +1530,14 @@ def main():
             r"""
             ### 🧪 Quy trình nhanh trong Tab “Thực nghiệm DDRM”
 
-            1. **Chọn Preset nhanh** (hoặc tự chọn 1 trong 9 tác vụ ở khung **①**).
-            2. **Chọn ảnh đầu vào** ở khung **②** (xem trước ngay ảnh gốc $x$ và phép đo $y = Hx + z$).
-            3. **Tích chọn các phương pháp “Chạy được”** ở khung **③** rồi bấm **🚀 Chạy đánh giá**.
-            4. Xem bảng PSNR/SSIM, kéo thanh trượt so sánh và tải CSV/JSON/PNG/ZIP ở **📊 Kết quả & Xuất báo cáo**, hoặc mở **🔬 Phân tích toán tử suy giảm H** để soi chi tiết từng pixel và kernel.
+            1. **Chọn Preset nhanh** (Bảng 1–8, Hình 1/3/5/6/7/8/9/15 hoặc tự chọn 1 trong 9 tác vụ ở khung **①**).
+            2. **Chọn nguồn ảnh** ở khung **②**: tập **Test/ (3.000 ảnh FFHQ 64×64)**, **Thư mục ngoài** (vd. CelebA-HQ / CelebA có tùy chọn *cắt vuông tâm*), **Ảnh lỗi sẵn** hoặc **Tải lên**. Bật **Tập nhiều ảnh (2 → 3.000+)** + `batch_size` để chạy định lượng cỡ lớn.
+            3. **Tích chọn các phương pháp “Chạy được”** ở khung **③** (Baseline, `H†y`, RED-SD, SNIPS, DDRM, ILVR, MMSE 1 bước) rồi bấm **🚀 Chạy đánh giá**.
+            4. Xem bảng tổng hợp (**PSNR, SSIM chuẩn valid, KID × 10³, FID, NFEs, s/it**), biểu đồ đánh đổi (Altair), thanh trượt so sánh và tải CSV/JSON/PNG/ZIP ở **📊 Kết quả & Xuất báo cáo**; hoặc mở **🎛️ Ablation & Đa dạng (Bảng 3, 4 · Hình 9)** và **🔬 Phân tích toán tử H**.
 
             **Quy ước nhãn nguồn thí nghiệm:**
-            - `Paper · Bảng …`: Cấu hình có mốc định lượng gốc (Bảng 1, 2, 4, 5, 6, 7, 8 — chỉ hiển thị số liệu gốc khi khớp đúng bảng, toán tử, mức nhiễu và phương pháp).
-            - `Paper · Hình …`: Thí nghiệm định tính trong paper (Hình 1, 3, 5, 7, 8, 9, 15 — nhóm tự đo PSNR/SSIM).
+            - `Paper · Bảng …` / `Paper · Phụ lục D.5`: Cấu hình có mốc định lượng gốc (chỉ hiển thị khi khớp đúng bảng, toán tử, mức nhiễu và phương pháp; mốc ImageNet 256×256 chỉ mang tính tham chiếu xu hướng).
+            - `Paper · Hình …` / `Paper · Định lý 3.2` / `Paper · Phụ lục H`: Thí nghiệm định tính hoặc lý thuyết trong paper; số đo do nhóm tự thực nghiệm trên khuôn mặt 64×64.
             - `(*) Mở rộng của nhóm`: Tác vụ, mặt nạ, siêu tham số hoặc tổ hợp phương pháp nhóm tự mở rộng thêm.
 
             ---

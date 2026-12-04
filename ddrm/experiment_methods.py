@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import math
 import os
+import tempfile
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -21,6 +22,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from PIL import Image
 
 from datasets import data_transform, inverse_data_transform
 from experiment_spec import SharedMeasurement
@@ -52,7 +54,10 @@ def _gaussian_window_2d(window_size: int, sigma: float, channels: int, device: t
 
 
 def compute_ssim(pred_01: torch.Tensor, target_01: torch.Tensor, window_size: int = 11, sigma: float = 1.5) -> float:
-    """Standard Wang et al. (2004) SSIM on [0, 1] images, pure PyTorch."""
+    """
+    Standard Wang et al. (2004) SSIM on [0, 1] images using valid convolution (padding=0).
+    Avoids zero-padding border inflation (which biases 64x64 SSIM upward by +0.04..+0.10).
+    """
     p = pred_01.detach().float().clamp(0.0, 1.0)
     t = target_01.detach().float().clamp(0.0, 1.0)
     if p.ndim == 3:
@@ -64,17 +69,16 @@ def compute_ssim(pred_01: torch.Tensor, target_01: torch.Tensor, window_size: in
     if win_sz % 2 == 0:
         win_sz = max(1, win_sz - 1)
     window = _gaussian_window_2d(win_sz, sigma, channels, p.device)
-    pad = win_sz // 2
 
-    mu1 = F.conv2d(p, window, padding=pad, groups=channels)
-    mu2 = F.conv2d(t, window, padding=pad, groups=channels)
+    mu1 = F.conv2d(p, window, padding=0, groups=channels)
+    mu2 = F.conv2d(t, window, padding=0, groups=channels)
     mu1_sq = mu1 * mu1
     mu2_sq = mu2 * mu2
     mu1_mu2 = mu1 * mu2
 
-    sigma1_sq = F.conv2d(p * p, window, padding=pad, groups=channels) - mu1_sq
-    sigma2_sq = F.conv2d(t * t, window, padding=pad, groups=channels) - mu2_sq
-    sigma12 = F.conv2d(p * t, window, padding=pad, groups=channels) - mu1_mu2
+    sigma1_sq = (F.conv2d(p * p, window, padding=0, groups=channels) - mu1_sq).clamp_min(0.0)
+    sigma2_sq = (F.conv2d(t * t, window, padding=0, groups=channels) - mu2_sq).clamp_min(0.0)
+    sigma12 = F.conv2d(p * t, window, padding=0, groups=channels) - mu1_mu2
 
     c1 = 0.01 ** 2
     c2 = 0.03 ** 2
@@ -103,6 +107,120 @@ def compute_inpainting_missing_metrics(
     mae = float(torch.mean(diff.abs()).item())
     psnr = 100.0 if mse <= 1e-12 else float(10.0 * math.log10(1.0 / mse))
     return {"missing_mse": mse, "missing_mae": mae, "missing_psnr": psnr}
+
+
+# Sample-size guardrails aligned with DDRM Appendix F (p. 20)
+MIN_IMAGES_FOR_KID = 20
+RECOMMENDED_IMAGES_FOR_KID = 100
+MIN_IMAGES_FOR_FID = 50
+RECOMMENDED_IMAGES_FOR_FID = 2048
+
+
+def _save_tensor01_png(t01: torch.Tensor, path: str) -> None:
+    arr = t01.detach().cpu().float().clamp(0.0, 1.0)
+    if arr.ndim == 4:
+        arr = arr[0]
+    u8 = (arr.permute(1, 2, 0).numpy() * 255.0).round().astype(np.uint8)
+    Image.fromarray(u8, mode="RGB").save(path, format="PNG")
+
+
+def compute_distribution_metrics_from_dirs(
+    orig_dir: str,
+    rest_dir: str,
+    n_images: int,
+    use_cuda: bool = False,
+) -> Dict[str, Any]:
+    """
+    Computes exact DDRM paper perceptual metrics via `torch-fidelity` directly from two PNG directories:
+      - KID x 10^3 (exact unbiased MMD^2; kid_subsets=1 when N<=1000, kid_subsets=100 & subset=1000 when N>1000)
+      - FID when N >= 50 (with explicit small-N covariance bias warning when N < 2048).
+    """
+    n = int(n_images)
+    out: Dict[str, Any] = {
+        "n_samples": n,
+        "kid_x1e3": None,
+        "kid_std_x1e3": None,
+        "fid": None,
+        "kid_subset_size": None,
+        "note": "",
+        "error": None,
+    }
+    if n < MIN_IMAGES_FOR_KID:
+        out["note"] = (
+            f"Chưa tính KID/FID (N={n} < {MIN_IMAGES_FOR_KID}; chuẩn paper: KID ở 1.000 ảnh, FID ở 50.000 ảnh)."
+        )
+        return out
+
+    try:
+        import torch_fidelity  # type: ignore
+    except ImportError:
+        out["error"] = "Thiếu thư viện `torch-fidelity` (không dùng gần đúng để tránh sai lệch)."
+        out["note"] = out["error"]
+        return out
+
+    do_kid = n >= MIN_IMAGES_FOR_KID
+    do_fid = n >= MIN_IMAGES_FOR_FID
+    kid_subset = min(1000, n)
+    kid_subsets = 100 if n > 1000 else 1
+    out["kid_subset_size"] = kid_subset
+
+    notes: List[str] = []
+    if n < RECOMMENDED_IMAGES_FOR_KID:
+        notes.append(f"KID đo trên N={n} ảnh (phương sai cao hơn chuẩn paper 1.000 ảnh).")
+    if not do_fid:
+        notes.append(f"Khóa FID vì N={n} < {MIN_IMAGES_FOR_FID} (hiệp phương sai Inception suy biến).")
+    elif n < RECOMMENDED_IMAGES_FOR_FID:
+        notes.append(f"FID ở N={n} < {RECOMMENDED_IMAGES_FOR_FID} có chệch dương cỡ mẫu nhỏ (paper chỉ báo cáo FID ở 50K ảnh).")
+
+    try:
+        metrics = torch_fidelity.calculate_metrics(
+            input1=rest_dir,
+            input2=orig_dir,
+            cuda=bool(use_cuda and torch.cuda.is_available()),
+            isc=False,
+            fid=do_fid,
+            kid=do_kid,
+            kid_subsets=kid_subsets,
+            kid_subset_size=kid_subset,
+            save_cpu_ram=True,
+            verbose=False,
+        )
+        if do_kid and "kernel_inception_distance_mean" in metrics:
+            out["kid_x1e3"] = round(float(metrics["kernel_inception_distance_mean"]) * 1000.0, 2)
+            if kid_subsets > 1:
+                out["kid_std_x1e3"] = round(float(metrics.get("kernel_inception_distance_std", 0.0)) * 1000.0, 2)
+        if do_fid and "frechet_inception_distance" in metrics:
+            out["fid"] = round(float(metrics["frechet_inception_distance"]), 2)
+        out["note"] = " ".join(notes) if notes else f"Chuẩn torch-fidelity (N={n}, subset={kid_subset})."
+    except Exception as exc:
+        out["error"] = f"Không tính được KID/FID qua torch-fidelity: {exc}"
+        out["note"] = out["error"]
+
+    return out
+
+
+def compute_distribution_metrics_torch_fidelity(
+    orig_tensors_01: List[torch.Tensor],
+    restored_tensors_01: List[torch.Tensor],
+    use_cuda: bool = False,
+    orig_dir_override: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Convenience wrapper saving tensor lists to temporary PNG dirs and calling `compute_distribution_metrics_from_dirs`."""
+    n = min(len(orig_tensors_01), len(restored_tensors_01))
+    if n < MIN_IMAGES_FOR_KID:
+        return compute_distribution_metrics_from_dirs("", "", n, use_cuda=use_cuda)
+
+    with tempfile.TemporaryDirectory(prefix="ddrm_fid_rest_") as rest_dir:
+        for idx in range(n):
+            _save_tensor01_png(restored_tensors_01[idx], os.path.join(rest_dir, f"{idx:06d}.png"))
+
+        if orig_dir_override and os.path.isdir(orig_dir_override):
+            return compute_distribution_metrics_from_dirs(orig_dir_override, rest_dir, n, use_cuda=use_cuda)
+
+        with tempfile.TemporaryDirectory(prefix="ddrm_fid_orig_") as orig_dir:
+            for idx in range(n):
+                _save_tensor01_png(orig_tensors_01[idx], os.path.join(orig_dir, f"{idx:06d}.png"))
+            return compute_distribution_metrics_from_dirs(orig_dir, rest_dir, n, use_cuda=use_cuda)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -475,6 +593,31 @@ def run_baseline(
     )
 
 
+def run_h_pinv(
+    meas: SharedMeasurement,
+    config: Any,
+    seed: int = 1234,
+) -> MethodResult:
+    """
+    Appendix D.5 (p. 18): Direct Moore-Penrose pseudo-inverse H†y (0 NFEs).
+    On noiseless uniform 9x9 deblurring achieves 32.41 dB on ImageNet-1K (below DDRM 35.64 dB);
+    on noisy deblurring amplifies noise and collapses as documented in Appendix D.5.
+    """
+    t0 = time.perf_counter()
+    c = config.data.channels
+    sz = config.data.image_size
+    pinv_m11 = meas.H_funcs.H_pinv(meas.y_0).view(1, c, sz, sz)
+    restored_01 = inverse_data_transform(config, pinv_m11).clamp(0.0, 1.0)
+    return MethodResult(
+        method_id="h_pinv",
+        restored_01=restored_01,
+        nfes=0,
+        elapsed_sec=time.perf_counter() - t0,
+        seed=seed,
+        details={"note": "Phụ lục D.5: Nghịch đảo giả H†y (0 NFEs)"},
+    )
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # 6. DDRM & DDRM-CC (REUSES EXISTING SAMPLER)
 # ─────────────────────────────────────────────────────────────────────────────
@@ -501,6 +644,7 @@ def run_ddrm(
     class_label: Optional[int] = None,
     method_id: str = "ddrm",
     progress_cb: Optional[Callable[[int, int], None]] = None,
+    theorem32_schedule: bool = False,
 ) -> MethodResult:
     """Runs DDRM (unconditional) or DDRM-CC (class-conditional) on shared measurement y_0."""
     t0 = time.perf_counter()
@@ -539,6 +683,7 @@ def run_ddrm(
             classes=classes,
             progress_cb=progress_cb,
             use_tqdm=False,
+            theorem32_schedule=bool(theorem32_schedule),
         )
         restored_m11 = xs[-1]
 
@@ -551,8 +696,9 @@ def run_ddrm(
         seed=seed,
         details={
             "timesteps": len(seq),
-            "eta": float(eta),
-            "etaB": float(etaB),
+            "eta": 1.0 if theorem32_schedule else float(eta),
+            "etaB": "Theorem 3.2 adaptive" if theorem32_schedule else float(etaB),
+            "theorem32_schedule": bool(theorem32_schedule),
             "class_label": class_label,
         },
     )
@@ -1088,3 +1234,482 @@ def run_dgp(
             "stages": stages,
         },
     )
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 12. BATCHED RUNNERS FOR LARGE-SCALE 64x64 FACE EVALUATION (100 - 3,000 IMGS)
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _extract_y_from_rgb_measurement_batch(
+    meas_list: List[SharedMeasurement],
+    config: Any,
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Batched exact [0, 1] YCbCr extraction sharing H_funcs across meas_list."""
+    first = meas_list[0]
+    device = first.y_0.device
+    b_sz = len(meas_list)
+    c = config.data.channels
+    sz = config.data.image_size
+
+    y_0_batch = torch.cat([m.y_0 for m in meas_list], dim=0)
+    ones_img = torch.ones(b_sz, c, sz, sz, device=device)
+    H_ones = first.H_funcs.H(ones_img)
+    y_01_vec = 0.5 * (y_0_batch + H_ones)
+
+    if first.task_id in ("sr_block", "sr_bicubic"):
+        y_dim = first.op_meta["y_dim"]
+        y_01_img = y_01_vec.view(b_sz, c, y_dim, y_dim)
+        y_Y_img, _, _ = rgb_to_ycbcr(y_01_img)
+        y_Y_vec = y_Y_img.repeat(1, 3, 1, 1).reshape(b_sz, -1)
+        init_rgb = F.interpolate(
+            y_01_img.clamp(0.0, 1.0), size=(sz, sz), mode="bicubic", align_corners=False
+        ).clamp(0.0, 1.0)
+        init_Y, fixed_Cb, fixed_Cr = rgb_to_ycbcr(init_rgb)
+    else:
+        y_01_img = y_01_vec.view(b_sz, c, sz, sz)
+        y_Y_img, _, _ = rgb_to_ycbcr(y_01_img)
+        y_Y_vec = y_Y_img.repeat(1, 3, 1, 1).reshape(b_sz, -1)
+        init_rgb = y_01_img.clamp(0.0, 1.0)
+        init_Y, fixed_Cb, fixed_Cr = rgb_to_ycbcr(init_rgb)
+
+    return y_Y_vec, init_Y, fixed_Cb, fixed_Cr
+
+
+def run_ddrm_batch(
+    meas_list: List[SharedMeasurement],
+    model: nn.Module,
+    config: Any,
+    device: torch.device,
+    timesteps: int = 20,
+    eta: float = 0.85,
+    etaB: float = 1.0,
+    seed: int = 1234,
+    cls_fn: Optional[Callable] = None,
+    class_label: Optional[int] = None,
+    method_id: str = "ddrm",
+    progress_cb: Optional[Callable[[int, int], None]] = None,
+    theorem32_schedule: bool = False,
+) -> List[MethodResult]:
+    """Batched DDRM sharing identical H_funcs and sigma_0 across a chunk of images."""
+    if len(meas_list) == 1:
+        return [
+            run_ddrm(
+                meas_list[0], model, config, device, timesteps=timesteps, eta=eta, etaB=etaB,
+                seed=seed, cls_fn=cls_fn, class_label=class_label, method_id=method_id,
+                progress_cb=progress_cb, theorem32_schedule=theorem32_schedule,
+            )
+        ]
+    t0 = time.perf_counter()
+    torch.manual_seed(int(seed))
+    np.random.seed(int(seed))
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(int(seed))
+
+    b_sz = len(meas_list)
+    first = meas_list[0]
+    betas = get_betas_tensor(config, device)
+    seq = _make_uniform_seq(betas.shape[0], timesteps)
+    x_init = torch.randn(
+        b_sz, config.data.channels, config.data.image_size, config.data.image_size, device=device
+    )
+    y_0_batch = torch.cat([m.y_0 for m in meas_list], dim=0)
+    classes = torch.full((b_sz,), int(class_label), device=device, dtype=torch.long) if class_label is not None else None
+
+    with torch.inference_mode():
+        xs, _ = efficient_generalized_steps(
+            x=x_init,
+            seq=seq,
+            model=model,
+            b=betas,
+            H_funcs=first.H_funcs,
+            y_0=y_0_batch,
+            sigma_0=first.sigma_0_m11,
+            etaB=float(etaB),
+            etaA=float(eta),
+            etaC=float(eta),
+            cls_fn=cls_fn,
+            classes=classes,
+            progress_cb=progress_cb,
+            use_tqdm=False,
+            theorem32_schedule=bool(theorem32_schedule),
+        )
+        restored_m11 = xs[-1]
+
+    restored_01 = inverse_data_transform(config, restored_m11).clamp(0.0, 1.0)
+    per_sec = (time.perf_counter() - t0) / float(b_sz)
+    det = {
+        "timesteps": len(seq),
+        "eta": 1.0 if theorem32_schedule else float(eta),
+        "etaB": "Theorem 3.2 adaptive" if theorem32_schedule else float(etaB),
+        "theorem32_schedule": bool(theorem32_schedule),
+        "class_label": class_label,
+        "batch_size": b_sz,
+    }
+    return [
+        MethodResult(
+            method_id=method_id,
+            restored_01=restored_01[i : i + 1],
+            nfes=len(seq),
+            elapsed_sec=per_sec,
+            seed=seed,
+            details=dict(det),
+        )
+        for i in range(b_sz)
+    ]
+
+
+def run_red_sd_batch(
+    meas_list: List[SharedMeasurement],
+    model: nn.Module,
+    config: Any,
+    device: torch.device,
+    num_iters: int = 100,
+    lam: float = 500.0,
+    seed: int = 1234,
+    progress_cb: Optional[Callable[[int, int], None]] = None,
+) -> List[MethodResult]:
+    """Batched RED-SD (Appendix F) sharing identical H_funcs across a chunk of images."""
+    if len(meas_list) == 1:
+        return [
+            run_red_sd(
+                meas_list[0], model, config, device, num_iters=num_iters, lam=lam,
+                seed=seed, progress_cb=progress_cb,
+            )
+        ]
+    t0 = time.perf_counter()
+    b_sz = len(meas_list)
+    first = meas_list[0]
+    c = config.data.channels
+    sz = config.data.image_size
+
+    betas = get_betas_tensor(config, device)
+    alpha_bar_0 = (1.0 - betas[0]).view(1, 1, 1, 1)
+    sqrt_a0 = alpha_bar_0.sqrt()
+    sqrt_1m_a0 = (1.0 - alpha_bar_0).sqrt()
+    sigma_denoiser_01 = float((sqrt_1m_a0 / sqrt_a0).item()) / 2.0
+    t_zero = torch.zeros(b_sz, device=device, dtype=torch.float32)
+
+    y_Y_vec, Y_curr, fixed_Cb, fixed_Cr = _extract_y_from_rgb_measurement_batch(meas_list, config)
+    sigma_eff = max(float(first.sigma_y_01), 0.01)
+    inv_sig2 = 1.0 / (sigma_eff ** 2)
+    mu = 2.0 / (inv_sig2 + float(lam))
+
+    n_iters = max(1, int(num_iters))
+    with torch.inference_mode():
+        for k in range(n_iters):
+            rgb_curr = ycbcr_to_rgb(Y_curr, fixed_Cb, fixed_Cr)
+            x_m11 = data_transform(config, rgb_curr)
+            x_vp = sqrt_a0 * x_m11
+            et = model(x_vp, t_zero)
+            if et.size(1) == 6:
+                et = et[:, :3]
+            x0_hat_m11 = (x_vp - sqrt_1m_a0 * et) / sqrt_a0
+            rgb_denoised = inverse_data_transform(config, x0_hat_m11).clamp(0.0, 1.0)
+            Y_denoised, _, _ = rgb_to_ycbcr(rgb_denoised)
+
+            Y_3ch = Y_curr.repeat(1, 3, 1, 1)
+            resid_vec = first.H_funcs.H(Y_3ch) - y_Y_vec
+            ht_resid_3ch = first.H_funcs.Ht(resid_vec).view(b_sz, c, sz, sz)
+            ht_resid_Y = ht_resid_3ch[:, 0:1]
+
+            grad_Y = inv_sig2 * ht_resid_Y + float(lam) * (Y_curr - Y_denoised)
+            Y_curr = (Y_curr - mu * grad_Y).clamp(0.0, 1.0)
+
+            if progress_cb is not None and ((k + 1) % max(1, n_iters // 25) == 0 or (k + 1) == n_iters):
+                progress_cb(k + 1, n_iters)
+
+    restored_01 = ycbcr_to_rgb(Y_curr, fixed_Cb, fixed_Cr).clamp(0.0, 1.0)
+    per_sec = (time.perf_counter() - t0) / float(b_sz)
+    det = {
+        "num_iters": n_iters,
+        "lambda": float(lam),
+        "sigma_eff_01": sigma_eff,
+        "step_size_mu": mu,
+        "denoiser_t": 0,
+        "denoiser_sigma_01": round(sigma_denoiser_01, 5),
+        "batch_size": b_sz,
+    }
+    return [
+        MethodResult(
+            method_id="red_sd",
+            restored_01=restored_01[i : i + 1],
+            nfes=n_iters,
+            elapsed_sec=per_sec,
+            seed=seed,
+            details=dict(det),
+        )
+        for i in range(b_sz)
+    ]
+
+
+def run_snips_batch(
+    meas_list: List[SharedMeasurement],
+    model: nn.Module,
+    config: Any,
+    device: torch.device,
+    timesteps: int = 1000,
+    tau: int = 1,
+    c_param: float = 0.67,
+    seed: int = 1234,
+    progress_cb: Optional[Callable[[int, int], None]] = None,
+) -> List[MethodResult]:
+    """Batched SNIPS sharing identical H_funcs and sigma_0 across a chunk of images."""
+    if len(meas_list) == 1:
+        return [
+            run_snips(
+                meas_list[0], model, config, device, timesteps=timesteps, tau=tau,
+                c_param=c_param, seed=seed, progress_cb=progress_cb,
+            )
+        ]
+    t0 = time.perf_counter()
+    torch.manual_seed(int(seed))
+    np.random.seed(int(seed))
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(int(seed))
+
+    b_sz = len(meas_list)
+    first = meas_list[0]
+    ch = config.data.channels
+    sz = config.data.image_size
+    n_dim = ch * sz * sz
+
+    betas = get_betas_tensor(config, device)
+    seq = _make_uniform_seq(betas.shape[0], timesteps)
+    seq_desc = list(reversed(seq))
+    alphas_cumprod = (1.0 - betas).cumprod(dim=0)
+    sigmas_all = ((1.0 - alphas_cumprod) / alphas_cumprod.clamp_min(1e-12)).sqrt()
+
+    H_funcs = first.H_funcs
+    singulars = H_funcs.singulars()
+    m_dim = singulars.shape[0]
+    Sigma_full = torch.zeros(n_dim, device=device)
+    Sigma_full[:m_dim] = singulars
+
+    y_0_batch = torch.cat([m.y_0 for m in meas_list], dim=0)
+    U_t_y = H_funcs.Ut(y_0_batch)  # (B, m_dim)
+    sigma_0 = float(first.sigma_0_m11)
+    sigma_0_sq = sigma_0 ** 2
+
+    y_T_full = torch.zeros(b_sz, n_dim, device=device)
+    y_T_full[:, :m_dim] = U_t_y
+    y_bar_full = torch.zeros(b_sz, n_dim, device=device)
+    pos_mask_m = singulars > 0
+    if pos_mask_m.any():
+        y_bar_full[:, :m_dim][:, pos_mask_m] = U_t_y[:, pos_mask_m] / singulars[pos_mask_m].view(1, -1)
+
+    is_pos_s = Sigma_full > 0
+    sigma_init = float(sigmas_all[seq_desc[0]].item())
+    x_T = sigma_init * torch.randn(b_sz, n_dim, device=device)
+    init_obs = is_pos_s & ((Sigma_full * sigma_init) > sigma_0)
+    if init_obs.any():
+        var_rem = (sigma_init ** 2 - sigma_0_sq / (Sigma_full[init_obs] ** 2)).clamp_min(0.0)
+        x_T[:, init_obs] = y_bar_full[:, init_obs] + var_rem.sqrt().view(1, -1) * torch.randn_like(x_T[:, init_obs])
+
+    tau_int = max(1, int(tau))
+    total_nfes = len(seq_desc) * tau_int
+    nfe_done = 0
+    report_stride = max(1, total_nfes // 30)
+
+    c_step = min(1.0, max(1e-4, float(c_param)))
+    noise_coeff = math.sqrt(max(0.0, 2.0 * c_step - c_step * c_step))
+
+    with torch.inference_mode():
+        for idx, t_val in enumerate(seq_desc):
+            at = alphas_cumprod[t_val]
+            sqrt_at = at.sqrt()
+            sigma_i = float(sigmas_all[t_val].item())
+            sigma_i_sq = sigma_i ** 2
+
+            cond_gt = is_pos_s & ((Sigma_full * sigma_i) > sigma_0)
+            cond_le = is_pos_s & ((Sigma_full * sigma_i) <= sigma_0)
+
+            a_diag = torch.full((n_dim,), sigma_i_sq, device=device)
+            if cond_gt.any():
+                a_diag[cond_gt] = (sigma_i_sq - sigma_0_sq / (Sigma_full[cond_gt] ** 2)).clamp_min(0.0)
+            if cond_le.any() and sigma_0_sq > 0:
+                a_diag[cond_le] = (sigma_i_sq * (1.0 - (Sigma_full[cond_le] ** 2) * sigma_i_sq / sigma_0_sq)).clamp_min(0.0)
+
+            t_tensor = torch.full((b_sz,), t_val, device=device, dtype=torch.float32)
+
+            for inner_idx in range(tau_int):
+                x_ve = H_funcs.V(x_T).view(b_sz, ch, sz, sz)
+                x_vp = sqrt_at * x_ve
+                et = model(x_vp, t_tensor)
+                if et.size(1) == 6:
+                    et = et[:, :3]
+                Vt_et = H_funcs.Vt(et)
+                prior_step = -sigma_i * Vt_et
+
+                a_grad = prior_step.clone()
+                if cond_gt.any():
+                    a_grad[:, cond_gt] = y_bar_full[:, cond_gt] - x_T[:, cond_gt]
+                if cond_le.any() and sigma_0_sq > 0:
+                    s_le = Sigma_full[cond_le].view(1, -1)
+                    ratio_le = (s_le ** 2) * sigma_i_sq / sigma_0_sq
+                    lik_term = (s_le * sigma_i_sq / sigma_0_sq) * (y_T_full[:, cond_le] - s_le * x_T[:, cond_le])
+                    a_grad[:, cond_le] = (1.0 - ratio_le) * prior_step[:, cond_le] + lik_term
+
+                is_very_last = (idx == len(seq_desc) - 1) and (inner_idx == tau_int - 1)
+                if is_very_last:
+                    x_T = x_T + a_grad
+                else:
+                    noise_std = (noise_coeff * a_diag.clamp_min(0.0).sqrt()).view(1, -1)
+                    x_T = x_T + c_step * a_grad + noise_std * torch.randn_like(x_T)
+
+                nfe_done += 1
+                if progress_cb is not None and (nfe_done % report_stride == 0 or nfe_done == total_nfes):
+                    progress_cb(nfe_done, total_nfes)
+
+        x_final_m11 = H_funcs.V(x_T).view(b_sz, ch, sz, sz)
+
+    restored_01 = inverse_data_transform(config, x_final_m11).clamp(0.0, 1.0)
+    per_sec = (time.perf_counter() - t0) / float(b_sz)
+    det = {"timesteps": len(seq_desc), "tau": tau_int, "c": float(c_param), "batch_size": b_sz}
+    return [
+        MethodResult(
+            method_id="snips",
+            restored_01=restored_01[i : i + 1],
+            nfes=nfe_done,
+            elapsed_sec=per_sec,
+            seed=seed,
+            details=dict(det),
+        )
+        for i in range(b_sz)
+    ]
+
+
+def run_ilvr_batch(
+    meas_list: List[SharedMeasurement],
+    model: nn.Module,
+    config: Any,
+    device: torch.device,
+    timesteps: int = 20,
+    seed: int = 1234,
+    progress_cb: Optional[Callable[[int, int], None]] = None,
+) -> List[MethodResult]:
+    """Batched ILVR (Appendix H) sharing identical H_funcs across a chunk of images."""
+    if len(meas_list) == 1:
+        return [
+            run_ilvr(
+                meas_list[0], model, config, device, timesteps=timesteps, seed=seed, progress_cb=progress_cb
+            )
+        ]
+    t0 = time.perf_counter()
+    torch.manual_seed(int(seed))
+    np.random.seed(int(seed))
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(int(seed))
+
+    b_sz = len(meas_list)
+    first = meas_list[0]
+    ch = config.data.channels
+    sz = config.data.image_size
+    betas = get_betas_tensor(config, device)
+    seq = _make_uniform_seq(betas.shape[0], timesteps)
+    seq_next = [-1] + list(seq[:-1])
+
+    H_funcs = first.H_funcs
+    y_0_batch = torch.cat([m.y_0 for m in meas_list], dim=0)
+    y_pinv = H_funcs.H_pinv(y_0_batch).view(b_sz, ch, sz, sz)
+    x = torch.randn(b_sz, ch, sz, sz, device=device)
+
+    pairs = list(zip(reversed(seq), reversed(seq_next)))
+    with torch.inference_mode():
+        for step_idx, (i, j) in enumerate(pairs):
+            t = torch.full((b_sz,), i, device=device, dtype=torch.long)
+            next_t = torch.full((b_sz,), j, device=device, dtype=torch.long)
+            at = compute_alpha(betas, t)
+            at_next = compute_alpha(betas, next_t)
+            sigma_next = ((1.0 - at_next) / at_next.clamp_min(1e-12)).sqrt()
+
+            et = model(x, t.float())
+            if et.size(1) == 6:
+                et = et[:, :3]
+            x0_t = (x - et * (1.0 - at).sqrt()) / at.sqrt()
+
+            x_prime = x0_t + sigma_next * torch.randn_like(x0_t)
+            y_t = y_pinv + sigma_next * torch.randn_like(y_pinv)
+            proj_x = H_funcs.H_pinv(H_funcs.H(x_prime)).view(b_sz, ch, sz, sz)
+            proj_y = H_funcs.H_pinv(H_funcs.H(y_t)).view(b_sz, ch, sz, sz)
+            x_ve_next = x_prime - proj_x + proj_y
+            x = at_next.sqrt() * x_ve_next
+
+            if progress_cb is not None:
+                progress_cb(step_idx + 1, len(pairs))
+
+    restored_01 = inverse_data_transform(config, x).clamp(0.0, 1.0)
+    per_sec = (time.perf_counter() - t0) / float(b_sz)
+    det = {
+        "timesteps": len(pairs),
+        "batch_size": b_sz,
+        "note": "Phụ lục H (tương đương DDRM với η=1, η_b=1, σ_y=0)",
+    }
+    return [
+        MethodResult(
+            method_id="ilvr",
+            restored_01=restored_01[i : i + 1],
+            nfes=len(pairs),
+            elapsed_sec=per_sec,
+            seed=seed,
+            details=dict(det),
+        )
+        for i in range(b_sz)
+    ]
+
+
+def run_mmse_1step_batch(
+    meas_list: List[SharedMeasurement],
+    model: nn.Module,
+    config: Any,
+    device: torch.device,
+    seed: int = 1234,
+) -> List[MethodResult]:
+    """Batched 1-step MMSE denoiser (Figure 15)."""
+    if len(meas_list) == 1:
+        return [run_mmse_1step(meas_list[0], model, config, device, seed=seed)]
+    t0 = time.perf_counter()
+    b_sz = len(meas_list)
+    first = meas_list[0]
+    c = config.data.channels
+    sz = config.data.image_size
+
+    betas = get_betas_tensor(config, device)
+    alphas_cumprod = (1.0 - betas).cumprod(dim=0)
+    sigmas = ((1.0 - alphas_cumprod) / alphas_cumprod.clamp_min(1e-12)).sqrt()
+
+    target_sigma = float(first.sigma_0_m11)
+    t_idx = int(torch.argmin((sigmas - target_sigma).abs()).item())
+    at = alphas_cumprod[t_idx].view(1, 1, 1, 1)
+    sigma_matched = float(sigmas[t_idx].item())
+
+    y_img_m11 = torch.cat([m.y_0 for m in meas_list], dim=0).view(b_sz, c, sz, sz)
+    x_vp = at.sqrt() * y_img_m11
+    t_tensor = torch.full((b_sz,), t_idx, device=device, dtype=torch.float32)
+
+    with torch.inference_mode():
+        et = model(x_vp, t_tensor)
+        if et.size(1) == 6:
+            et = et[:, :3]
+        x0_hat_m11 = (x_vp - (1.0 - at).sqrt() * et) / at.sqrt()
+
+    restored_01 = inverse_data_transform(config, x0_hat_m11).clamp(0.0, 1.0)
+    per_sec = (time.perf_counter() - t0) / float(b_sz)
+    det = {
+        "matched_t": t_idx,
+        "sigma_t_m11": sigma_matched,
+        "sigma_t_01": sigma_matched / 2.0,
+        "target_sigma_m11": target_sigma,
+        "target_sigma_01": first.sigma_y_01,
+        "batch_size": b_sz,
+    }
+    return [
+        MethodResult(
+            method_id="mmse_1step",
+            restored_01=restored_01[i : i + 1],
+            nfes=1,
+            elapsed_sec=per_sec,
+            seed=seed,
+            details=dict(det),
+        )
+        for i in range(b_sz)
+    ]
