@@ -271,7 +271,7 @@ TASK_CATALOG: Dict[str, Dict[str, Any]] = {
 
 EXPERIMENT_PRESETS: Dict[str, Dict[str, Any]] = {
     "demo_default": {
-        "label": "Mặc định · SR ×4 khối (nhiễu 0.05) — Tham chiếu Bảng 2",
+        "label": "Mặc định · SR ×4 khối (σ=0.05 · Bảng 2)",
         "task_id": "sr_block",
         "task_params": {"factor": 4, "sigma_y": 0.05},
         "ddrm_steps": 20,
@@ -281,7 +281,7 @@ EXPERIMENT_PRESETS: Dict[str, Dict[str, Any]] = {
         "source_hint": "Paper · Bảng 2",
     },
     "table1_sr4": {
-        "label": "Paper · Bảng 1 — SR ×4 khối (không nhiễu)",
+        "label": "Bảng 1 · SR ×4 khối (sạch)",
         "task_id": "sr_block",
         "task_params": {"factor": 4, "sigma_y": 0.0},
         "ddrm_steps": 20,
@@ -291,7 +291,7 @@ EXPERIMENT_PRESETS: Dict[str, Dict[str, Any]] = {
         "source_hint": "Paper · Bảng 1",
     },
     "table1_deblur_uni": {
-        "label": "Paper · Bảng 1 — Khử mờ đều 9×9 (không nhiễu)",
+        "label": "Bảng 1 · Khử mờ đều 9×9 (sạch)",
         "task_id": "deblur_uni",
         "task_params": {"kernel_size": 9, "boundary": "zero", "zero_threshold": 0.03, "sigma_y": 0.0},
         "ddrm_steps": 20,
@@ -301,7 +301,7 @@ EXPERIMENT_PRESETS: Dict[str, Dict[str, Any]] = {
         "source_hint": "Paper · Bảng 1",
     },
     "table2_deblur_uni": {
-        "label": "Paper · Bảng 2 — Khử mờ đều 9×9 (nhiễu 0.05)",
+        "label": "Bảng 2 · Khử mờ đều 9×9 (σ=0.05)",
         "task_id": "deblur_uni",
         "task_params": {"kernel_size": 9, "boundary": "zero", "zero_threshold": 0.03, "sigma_y": 0.05},
         "ddrm_steps": 20,
@@ -311,7 +311,7 @@ EXPERIMENT_PRESETS: Dict[str, Dict[str, Any]] = {
         "source_hint": "Paper · Bảng 2",
     },
     "table7_sr4_bicubic": {
-        "label": "Paper · Bảng 7 — SR ×4 bicubic (không nhiễu)",
+        "label": "Bảng 7 · SR ×4 bicubic (sạch)",
         "task_id": "sr_bicubic",
         "task_params": {"factor": 4, "sigma_y": 0.0, "zero_threshold": 0.03},
         "ddrm_steps": 20,
@@ -321,7 +321,7 @@ EXPERIMENT_PRESETS: Dict[str, Dict[str, Any]] = {
         "source_hint": "Paper · Bảng 7",
     },
     "table8_sr4_bicubic": {
-        "label": "Paper · Bảng 8 — SR ×4 bicubic (nhiễu 0.05)",
+        "label": "Bảng 8 · SR ×4 bicubic (σ=0.05)",
         "task_id": "sr_bicubic",
         "task_params": {"factor": 4, "sigma_y": 0.05, "zero_threshold": 0.03},
         "ddrm_steps": 20,
@@ -331,7 +331,7 @@ EXPERIMENT_PRESETS: Dict[str, Dict[str, Any]] = {
         "source_hint": "Paper · Bảng 8",
     },
     "table7_deblur_aniso": {
-        "label": "Paper · Bảng 7 — Khử mờ bất đẳng hướng (ngang 20, dọc 1, không nhiễu)",
+        "label": "Bảng 7 · Mờ bất đẳng hướng (sạch)",
         "task_id": "deblur_aniso",
         "task_params": {
             "kernel_size": 9,
@@ -348,7 +348,7 @@ EXPERIMENT_PRESETS: Dict[str, Dict[str, Any]] = {
         "source_hint": "Paper · Bảng 7",
     },
     "table8_deblur_aniso": {
-        "label": "Paper · Bảng 8 — Khử mờ bất đẳng hướng (ngang 20, dọc 1, nhiễu 0.05)",
+        "label": "Bảng 8 · Mờ bất đẳng hướng (σ=0.05)",
         "task_id": "deblur_aniso",
         "task_params": {
             "kernel_size": 9,
@@ -365,7 +365,7 @@ EXPERIMENT_PRESETS: Dict[str, Dict[str, Any]] = {
         "source_hint": "Paper · Bảng 8",
     },
     "fig15_deno": {
-        "label": "Paper · Hình 15 — Khử nhiễu (nhiễu 0.75): Nhiễu vs MMSE 1 bước vs DDRM-20",
+        "label": "Hình 15 · Khử nhiễu (σ=0.75)",
         "task_id": "deno",
         "task_params": {"sigma_y": 0.75},
         "ddrm_steps": 20,
@@ -375,7 +375,7 @@ EXPERIMENT_PRESETS: Dict[str, Dict[str, Any]] = {
         "source_hint": "Paper · Hình 15",
     },
     "fig5_color": {
-        "label": "Paper · Hình 5 — Tô màu ảnh xám (đa seed)",
+        "label": "Hình 5 · Tô màu ảnh xám (4 seed)",
         "task_id": "color",
         "task_params": {"sigma_y": 0.0, "num_seeds": 4},
         "ddrm_steps": 20,
@@ -385,7 +385,7 @@ EXPERIMENT_PRESETS: Dict[str, Dict[str, Any]] = {
         "source_hint": "Paper · Hình 5",
     },
     "fig1_3_inp_random": {
-        "label": "Paper · Hình 3/8 — Vá ảnh mất ngẫu nhiên 50% pixel",
+        "label": "Hình 3/8 · Vá ảnh mất 50%",
         "task_id": "inpainting",
         "task_params": {"mask_mode": "random_50", "missing_ratio": 0.5, "mask_seed": 1234, "sigma_y": 0.0},
         "ddrm_steps": 20,
@@ -395,7 +395,7 @@ EXPERIMENT_PRESETS: Dict[str, Dict[str, Any]] = {
         "source_hint": "Paper · Hình 3, 8",
     },
     "fig1_inp_text": {
-        "label": "Paper · Hình 1/3 — Vá ảnh mặt nạ chữ (Lorem)",
+        "label": "Hình 1/3 · Vá ảnh mặt nạ chữ",
         "task_id": "inpainting",
         "task_params": {"mask_mode": "lorem", "missing_ratio": 0.5, "mask_seed": 1234, "sigma_y": 0.0},
         "ddrm_steps": 20,
@@ -405,7 +405,7 @@ EXPERIMENT_PRESETS: Dict[str, Dict[str, Any]] = {
         "source_hint": "Paper · Hình 1, 3",
     },
     "ext_deblur_gauss": {
-        "label": "(*) Mở rộng của nhóm — Khử mờ Gaussian đẳng hướng (deblur_gauss)",
+        "label": "(*) Khử mờ Gaussian đẳng hướng",
         "task_id": "deblur_gauss",
         "task_params": {"kernel_size": 5, "sigma_kernel": 10.0, "boundary": "zero", "zero_threshold": 0.03, "sigma_y": 0.0},
         "ddrm_steps": 20,
@@ -415,7 +415,7 @@ EXPERIMENT_PRESETS: Dict[str, Dict[str, Any]] = {
         "source_hint": LABEL_EXT,
     },
     "ext_cs_wh": {
-        "label": "(*) Mở rộng của nhóm — Phép đo nén Walsh-Hadamard (giữ 50%)",
+        "label": "(*) Phép đo nén CS (giữ 50%)",
         "task_id": "cs",
         "task_params": {"keep_ratio": 0.50, "perm_seed": 1234, "sigma_y": 0.0},
         "ddrm_steps": 20,
@@ -451,7 +451,7 @@ METHOD_CATALOG: Dict[str, Dict[str, Any]] = {
         "desc": "Bicubic phóng ảnh (SR), chính ảnh mờ (khử mờ), chính ảnh nhiễu (khử nhiễu), nội suy vùng mất (* vá ảnh), ảnh xám (* tô màu), H†y (* CS).",
     },
     "mmse_1step": {
-        "name": "Bộ khử nhiễu 1 bước (MMSE · Hình 15)",
+        "name": "MMSE 1 bước (Hình 15)",
         "short": "MMSE 1-step",
         "needs_diffusion": True,
         "needs_cc": False,
@@ -605,24 +605,24 @@ def get_task_provenance(task_id: str, task_params: Dict[str, Any]) -> Tuple[str,
     if task_id == "sr_block":
         factor = int(task_params.get("factor", 4))
         if factor == 4 and _is_close(sigma_y, 0.0):
-            return ("Paper · Bảng 1", "paper_table", "Mốc ImageNet 1K ($256\\times 256$), $\\sigma_y = 0$.")
+            return ("Paper · Bảng 1", "paper_table", r"ImageNet 256×256 · $\sigma_y = 0$")
         if factor == 4 and _is_close(sigma_y, 0.05):
-            return ("Paper · Bảng 2", "paper_table", "Mốc ImageNet 1K ($256\\times 256$), $\\sigma_y = 0.05$ (so 20/100 bước ở Bảng 5).")
+            return ("Paper · Bảng 2", "paper_table", r"ImageNet 256×256 · $\sigma_y = 0.05$")
         if factor in (4, 8, 16) and (_is_close(sigma_y, 0.0) or _is_close(sigma_y, 0.1)):
-            return ("Paper · Hình 1, Hình 7, Hình 9", "paper_figure", "Chỉ đối chiếu định tính trong paper (nhóm tự đo PSNR/SSIM).")
+            return ("Paper · Hình 1, 7, 9", "paper_figure", "Chỉ đối chiếu định tính (nhóm tự đo)")
         if factor == 2 and _is_close(sigma_y, 0.0):
-            return ("Paper · Hình 1 / Mục 5.1", "paper_figure", "Mục 5.1 có nêu SR $\\times 2$ nhưng không công bố bảng PSNR/SSIM.")
-        return (LABEL_EXT, "group_extension", f"Mở rộng: SR khối $\\times {factor}$, $\\sigma_y = {sigma_y:.3f}$.")
+            return ("Paper · Hình 1", "paper_figure", "Chỉ đối chiếu định tính (nhóm tự đo)")
+        return (LABEL_EXT, "group_extension", rf"SR khối $\times {factor}$, $\sigma_y = {sigma_y:.3f}$")
 
     if task_id == "sr_bicubic":
         factor = int(task_params.get("factor", 4))
         zero_thr = float(task_params.get("zero_threshold", 0.03))
         if factor == 4 and _is_close(zero_thr, 0.03):
             if _is_close(sigma_y, 0.0):
-                return ("Paper · Bảng 7", "paper_table", "Phụ lục I (Bảng 7): SR $\\times 4$ bicubic, $\\sigma_y = 0$.")
+                return ("Paper · Bảng 7", "paper_table", r"ImageNet 256×256 · $\sigma_y = 0$")
             if _is_close(sigma_y, 0.05):
-                return ("Paper · Bảng 8", "paper_table", "Phụ lục I (Bảng 8): SR $\\times 4$ bicubic, $\\sigma_y = 0.05$.")
-        return (LABEL_EXT, "group_extension", f"Mở rộng: SR bicubic $\\times {factor}$, $\\sigma_y = {sigma_y:.3f}$.")
+                return ("Paper · Bảng 8", "paper_table", r"ImageNet 256×256 · $\sigma_y = 0.05$")
+        return (LABEL_EXT, "group_extension", rf"SR bicubic $\times {factor}$, $\sigma_y = {sigma_y:.3f}$")
 
     if task_id == "deblur_uni":
         k = int(task_params.get("kernel_size", 9))
@@ -630,12 +630,12 @@ def get_task_provenance(task_id: str, task_params: Dict[str, Any]) -> Tuple[str,
         zero_thr = float(task_params.get("zero_threshold", 0.03))
         if k == 9 and boundary == "zero" and _is_close(zero_thr, 0.03):
             if _is_close(sigma_y, 0.0):
-                return ("Paper · Bảng 1", "paper_table", "Bảng 1: Khử mờ đều $9\\times 9$ (`zero-pad`, $\\text{ZERO}=0.03$), $\\sigma_y = 0$.")
+                return ("Paper · Bảng 1", "paper_table", r"ImageNet 256×256 · $\sigma_y = 0$")
             if _is_close(sigma_y, 0.05):
-                return ("Paper · Bảng 2", "paper_table", "Bảng 2: Khử mờ đều $9\\times 9$, $\\sigma_y = 0.05$ (so 20/100 bước ở Bảng 6).")
+                return ("Paper · Bảng 2", "paper_table", r"ImageNet 256×256 · $\sigma_y = 0.05$")
             if _is_close(sigma_y, 0.1) or _is_close(sigma_y, 0.01):
-                return ("Paper · Hình 1, Hình 6, Hình 8", "paper_figure", "Đối chiếu định tính trong paper với $\\sigma_y = 0.01 / 0.1$.")
-        return (LABEL_EXT, "group_extension", f"Mở rộng: mờ đều ${k}\\times {k}$, biên `{boundary}`, $\\sigma_y = {sigma_y:.3f}$.")
+                return ("Paper · Hình 1, 6, 8", "paper_figure", "Chỉ đối chiếu định tính (nhóm tự đo)")
+        return (LABEL_EXT, "group_extension", rf"Mờ đều ${k}\times {k}$, biên `{boundary}`")
 
     if task_id == "deblur_aniso":
         k = int(task_params.get("kernel_size", 9))
@@ -645,32 +645,32 @@ def get_task_provenance(task_id: str, task_params: Dict[str, Any]) -> Tuple[str,
         zero_thr = float(task_params.get("zero_threshold", 0.03))
         if k == 9 and _is_close(sh, 20.0) and _is_close(sv, 1.0) and boundary == "zero" and _is_close(zero_thr, 0.03):
             if _is_close(sigma_y, 0.0):
-                return ("Paper · Bảng 7", "paper_table", "Bảng 7: Mờ bất đẳng hướng ($\\sigma_x = 20,\\ \\sigma_y = 1$), không nhiễu.")
+                return ("Paper · Bảng 7", "paper_table", r"$\sigma_x = 20,\ \sigma_y = 1$ · sạch")
             if _is_close(sigma_y, 0.05):
-                return ("Paper · Bảng 8", "paper_table", "Bảng 8: Mờ bất đẳng hướng ($\\sigma_x = 20,\\ \\sigma_y = 1$), nhiễu đo $0.05$.")
-        return (LABEL_EXT, "group_extension", f"Mở rộng: $\\sigma_x = {sh}$, $\\sigma_y = {sv}$, biên `{boundary}`, nhiễu đo ${sigma_y:.3f}$.")
+                return ("Paper · Bảng 8", "paper_table", r"$\sigma_x = 20,\ \sigma_y = 1$ · nhiễu $0.05$")
+        return (LABEL_EXT, "group_extension", rf"$\sigma_x = {sh},\ \sigma_y = {sv}$")
 
     if task_id == "deblur_gauss":
-        return (LABEL_EXT, "group_extension", "Mở rộng từ repo demo (`deblur_gauss`), tách riêng khỏi Bảng 7–8.")
+        return (LABEL_EXT, "group_extension", "Tách riêng khỏi Bảng 7–8")
 
     if task_id == "inpainting":
         mode = str(task_params.get("mask_mode", "random_50"))
         if mode == "random_50":
-            return ("Paper · Hình 3, Hình 8, Hình 9", "paper_figure", "Chỉ đối chiếu định tính (mất ngẫu nhiên 50% pixel).")
+            return ("Paper · Hình 3, 8, 9", "paper_figure", "Chỉ minh họa định tính · mất 50%")
         if mode in ("lorem", "lolcat"):
-            return ("Paper · Hình 1, Hình 3", "paper_figure", "Chỉ đối chiếu định tính (mặt nạ chữ gốc của paper).")
-        return (LABEL_EXT, "group_extension", "Mặt nạ tùy chỉnh do nhóm mở rộng ngoài cấu hình paper.")
+            return ("Paper · Hình 1, 3", "paper_figure", "Chỉ minh họa định tính · mặt nạ chữ")
+        return (LABEL_EXT, "group_extension", "Mặt nạ tùy chỉnh của nhóm")
 
     if task_id == "color":
-        return ("Paper · Hình 1, Hình 5, Hình 10, Hình 11", "paper_figure", "Chỉ đối chiếu định tính (Hình 5 chạy nhiều seed trên cùng ảnh xám).")
+        return ("Paper · Hình 1, 5, 10", "paper_figure", "Chỉ minh họa định tính · đa seed")
 
     if task_id == "deno":
         if _is_close(sigma_y, 0.75):
-            return ("Paper · Hình 15", "paper_figure", "Hình 15 ($\\sigma_y = 0.75$ miền $[0, 1]$): Ảnh nhiễu – MMSE 1 bước – DDRM-20.")
-        return (LABEL_EXT, "group_extension", f"Mở rộng: khử nhiễu với $\\sigma_y = {sigma_y:.3f}$ (khác mốc $0.75$ ở Hình 15).")
+            return ("Paper · Hình 15", "paper_figure", r"Chỉ minh họa định tính · $\sigma_y = 0.75$")
+        return (LABEL_EXT, "group_extension", rf"$\sigma_y = {sigma_y:.3f}$ (Hình 15 dùng $0.75$)")
 
     # cs
-    return (LABEL_EXT, "group_extension", "Mở rộng dùng `WalshHadamardCS` (paper không công bố bảng/hình thực nghiệm cho CS).")
+    return (LABEL_EXT, "group_extension", "Mở rộng dùng WalshHadamardCS")
 
 
 def get_ordered_methods_for_task(task_id: str, include_extensions: bool = True) -> List[str]:
@@ -718,19 +718,19 @@ def get_ordered_methods_for_task(task_id: str, include_extensions: bool = True) 
 
 def _baseline_display_name(task_id: str, task_params: Dict[str, Any]) -> str:
     if task_id in ("sr_block", "sr_bicubic"):
-        return "Đối chứng: Bicubic phóng ảnh"
+        return "Bicubic phóng ảnh (Đối chứng)"
     if task_id in ("deblur_uni", "deblur_aniso", "deblur_gauss"):
-        return "Đối chứng: Ảnh mờ đầu vào"
+        return "Ảnh mờ đầu vào (Đối chứng)"
     if task_id == "deno":
-        return "Đối chứng: Ảnh nhiễu (Noisy)"
+        return "Ảnh nhiễu (Đối chứng)"
     if task_id == "inpainting":
         if task_params.get("baseline_inpaint_interp", True):
-            return "Đối chứng: Vá nội suy (*)"
-        return "Đối chứng: Ảnh bị che gốc (*)"
+            return "Vá nội suy (*) (Đối chứng)"
+        return "Ảnh che gốc (*) (Đối chứng)"
     if task_id == "color":
-        return "Đối chứng: Ảnh xám đầu vào (*)"
+        return "Ảnh xám gốc (*) (Đối chứng)"
     if task_id == "cs":
-        return "Đối chứng: Nghịch đảo giả H†y (*)"
+        return "Nghịch đảo giả H†y (*) (Đối chứng)"
     return "Đối chứng đơn giản"
 
 
@@ -775,64 +775,64 @@ def evaluate_combination(
     if task_id not in m_meta["supported_tasks"]:
         status = STATUS_UNSUPPORTED_OP
         if method_id == "mmse_1step":
-            status_reason = "Chỉ áp dụng cho Khử nhiễu Gaussian (H = I)."
+            status_reason = "Chỉ dùng cho Khử nhiễu (H = I)"
         elif method_id == "red_sd":
-            status_reason = "Chỉ hỗ trợ Siêu phân giải & Khử mờ (kênh Y)."
+            status_reason = "Chỉ hỗ trợ SR & Khử mờ"
         elif method_id == "ilvr":
-            status_reason = "Chỉ hỗ trợ Siêu phân giải."
+            status_reason = "Chỉ hỗ trợ Siêu phân giải"
         elif method_id == "dgp":
             if task_id == "deno":
-                status_reason = "Chưa tích hợp cho Khử nhiễu Gaussian (ưu tiên bộ so sánh Hình 15)."
+                status_reason = "Không áp dụng cho Khử nhiễu"
             elif task_id == "cs":
-                status_reason = "Chưa tích hợp cho Phép đo nén Walsh-Hadamard."
+                status_reason = "Không áp dụng cho Phép đo nén"
             else:
-                status_reason = "Chưa tích hợp cho toán tử này."
+                status_reason = "Chưa tích hợp cho toán tử này"
         else:
-            status_reason = "Chưa tích hợp cho toán tử này."
+            status_reason = "Chưa tích hợp cho toán tử này"
         ckpt_req = "Không áp dụng"
     elif m_meta["needs_gan"]:
         ckpt_req = "Cần checkpoint GAN tương thích"
         if ctx.gan_ready:
             if ctx.gan_image_size != ctx.image_size:
                 status = STATUS_MISSING_CKPT
-                status_reason = f"Cần checkpoint GAN tương thích {ctx.image_size}×{ctx.image_size} (hiện có {ctx.gan_image_size}×{ctx.gan_image_size})."
+                status_reason = f"Cần checkpoint GAN tương thích {ctx.image_size}×{ctx.image_size}"
             else:
                 status = STATUS_RUNNABLE
-                status_reason = f"Sẵn sàng · GAN {ctx.gan_arch} ({ctx.gan_image_size}×{ctx.gan_image_size})"
+                status_reason = f"GAN {ctx.gan_arch}"
         else:
             status = STATUS_MISSING_CKPT
             status_reason = ctx.gan_reason or "Cần checkpoint GAN tương thích"
     elif m_meta["needs_cc"]:
-        ckpt_req = "Cần checkpoint có điều kiện lớp + nhãn (0–999)"
+        ckpt_req = "Cần checkpoint có điều kiện lớp + nhãn"
         if ctx.cc_ready:
             if ctx.cc_class_label is None or not (0 <= int(ctx.cc_class_label) <= 999):
                 status = STATUS_MISSING_CKPT
-                status_reason = "Thiếu nhãn lớp hợp lệ (0–999)."
+                status_reason = "Thiếu nhãn lớp (0–999)"
             elif ctx.cc_image_size != ctx.image_size:
                 status = STATUS_MISSING_CKPT
-                status_reason = f"Cần checkpoint CC khớp {ctx.image_size}×{ctx.image_size} (hiện có {ctx.cc_image_size}×{ctx.cc_image_size})."
+                status_reason = f"Cần ckpt CC {ctx.image_size}×{ctx.image_size}"
             else:
                 status = STATUS_RUNNABLE
-                status_reason = f"Sẵn sàng · nhãn lớp {ctx.cc_class_label}"
+                status_reason = f"Lớp #{ctx.cc_class_label}"
         else:
             status = STATUS_MISSING_CKPT
-            status_reason = "Cần checkpoint diffusion có điều kiện lớp (vd: ImageNet) + nhãn lớp"
+            status_reason = "Cần ckpt có điều kiện lớp + nhãn (cài ở Sidebar)"
     elif m_meta["needs_diffusion"]:
         ckpt_req = f"Checkpoint diffusion {ctx.image_size}×{ctx.image_size}"
         if ctx.diffusion_ready:
             if method_id == "ilvr" and sigma_y > 0:
                 status = STATUS_RUNNABLE
-                status_reason = "Chạy được (lưu ý: ILVR không mô hình hóa nhiễu đo)"
+                status_reason = "Không khử nhiễu đo"
             else:
                 status = STATUS_RUNNABLE
-                status_reason = f"Dùng chung {ctx.diffusion_ckpt_label}"
+                status_reason = "Sẵn sàng"
         else:
             status = STATUS_MISSING_CKPT
             status_reason = ctx.diffusion_reason or "Chưa nạp checkpoint diffusion"
     else:
         ckpt_req = "Không cần checkpoint"
         status = STATUS_RUNNABLE
-        status_reason = "Chạy ngay · 0 NFEs"
+        status_reason = "0 NFEs"
 
     # 3. Determine exact provenance label & paper reference metrics
     source_label = LABEL_EXT

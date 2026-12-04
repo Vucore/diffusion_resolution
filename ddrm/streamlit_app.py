@@ -964,52 +964,57 @@ def main():
             color: #0F172A;
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
         }
+        .block-container {
+            padding-top: 2.8rem !important;
+            padding-bottom: 2rem !important;
+        }
 
-        /* Header tinh tế, gọn gàng */
+        /* Header gọn 1 dòng */
         .app-header {
             display: flex;
             justify-content: space-between;
             align-items: center;
             background: #FFFFFF;
             border: 1px solid #E2E8F0;
-            border-radius: 16px;
-            padding: 16px 24px;
-            margin-bottom: 20px;
-            box-shadow: 0 2px 10px rgba(0, 0, 0, 0.02);
+            border-radius: 12px;
+            padding: 10px 18px;
+            margin-bottom: 12px;
+            box-shadow: 0 1px 4px rgba(15, 23, 42, 0.03);
         }
         .app-header-left {
             display: flex;
-            flex-direction: column;
-            gap: 4px;
+            align-items: baseline;
+            gap: 10px;
+            flex-wrap: wrap;
         }
         .app-title {
-            font-size: 22px;
+            font-size: 19px;
             font-weight: 800;
             color: #0F172A;
             margin: 0;
-            display: flex;
-            align-items: center;
-            gap: 10px;
             letter-spacing: -0.3px;
         }
         .app-subtitle {
-            font-size: 13.5px;
+            font-size: 12.5px;
             color: #64748B;
             margin: 0;
         }
         .app-header-badges {
             display: flex;
-            gap: 8px;
+            gap: 6px;
             align-items: center;
+            flex-shrink: 0;
         }
         .header-pill {
-            padding: 5px 12px;
-            border-radius: 20px;
+            padding: 4px 11px;
+            border-radius: 999px;
             font-size: 12px;
-            font-weight: 600;
+            font-weight: 700;
             display: inline-flex;
             align-items: center;
             gap: 5px;
+            white-space: nowrap;
+            flex-shrink: 0;
         }
         .pill-device {
             background: #EFF6FF;
@@ -1022,45 +1027,28 @@ def main():
             border: 1px solid #E2E8F0;
         }
 
-        /* Khung hiển thị ảnh */
-        .img-card {
-            background: #FFFFFF;
-            border: 1px solid #E2E8F0;
-            border-radius: 14px;
-            padding: 12px;
-            text-align: center;
-            box-shadow: 0 2px 6px rgba(0, 0, 0, 0.03);
-            margin-bottom: 10px;
-        }
-        .img-card-title {
-            font-size: 13.5px;
-            font-weight: 700;
-            color: #334155;
-            margin-bottom: 8px;
-        }
-
-        /* Style cho Tabs Streamlit mượt mà, phẳng, hiện đại */
+        /* Style cho Tabs Streamlit gọn, rõ */
         div[data-baseweb="tab-list"] {
-            gap: 8px;
+            gap: 6px;
             background: #F1F5F9;
-            padding: 6px;
-            border-radius: 12px;
-            margin-bottom: 18px;
+            padding: 4px;
+            border-radius: 10px;
+            margin-bottom: 12px;
         }
         div[data-baseweb="tab"] {
             border-radius: 8px;
-            padding: 8px 20px;
+            padding: 6px 16px;
             font-weight: 600;
-            font-size: 14px;
+            font-size: 13.5px;
             color: #475569;
             border: none !important;
             background: transparent;
-            transition: all 0.2s ease;
+            transition: all 0.15s ease;
         }
         div[data-baseweb="tab"][aria-selected="true"] {
             background: #FFFFFF !important;
             color: #4F46E5 !important;
-            box-shadow: 0 2px 6px rgba(0, 0, 0, 0.06);
+            box-shadow: 0 1px 4px rgba(0, 0, 0, 0.06);
         }
 
         /* Nút bấm chính (Primary Button) */
@@ -1068,16 +1056,16 @@ def main():
             background: linear-gradient(135deg, #4F46E5 0%, #2563EB 100%);
             border: none;
             color: #FFFFFF;
-            padding: 10px 24px;
+            padding: 10px 20px;
             font-weight: 700;
-            font-size: 15px;
+            font-size: 14.5px;
             border-radius: 10px;
-            box-shadow: 0 4px 12px rgba(37, 99, 235, 0.3);
-            transition: all 0.2s ease;
+            box-shadow: 0 3px 10px rgba(37, 99, 235, 0.28);
+            transition: all 0.15s ease;
         }
         div.stButton > button[kind="primary"]:hover {
             transform: translateY(-1px);
-            box-shadow: 0 6px 18px rgba(37, 99, 235, 0.4);
+            box-shadow: 0 5px 14px rgba(37, 99, 235, 0.36);
         }
         </style>
         """,
@@ -1091,26 +1079,28 @@ def main():
 
     # ── SIDEBAR CÀI ĐẶT ──────────────────────────────────────────────────────
     with st.sidebar:
-        st.markdown("### ⚙️ Cài đặt hệ thống")
+        st.markdown("### ⚙️ Hệ thống")
         available_devices = get_available_devices()
         device_choice = st.selectbox(
-            "Thiết bị tính toán (MPS/CUDA chạy nhanh hơn; CPU ổn định nhất):",
+            "Thiết bị (MPS/CUDA nhanh hơn)",
             available_devices,
             index=0,
             key="sidebar_device_select",
+            help="Chọn GPU/MPS nếu máy hỗ trợ để tăng tốc; CPU luôn ổn định.",
         )
 
         zoom_label = st.selectbox(
-            "Độ phóng hiển thị (chỉ phóng to để dễ nhìn, không đổi độ phân giải thật):",
-            ["2x (128px)", "4x (256px)", "6x (384px)", "Gốc 1x (64px)"],
+            "Phóng ảnh xem (không đổi ảnh gốc)",
+            ["2x (128px)", "4x (256px)", "6x (384px)", "1x (64px)"],
             index=1,
             key="sidebar_zoom_select",
+            help="Chỉ phóng to hiển thị pixel cho dễ nhìn, không thay đổi độ phân giải thật.",
         )
         zoom_factor = 4 if "4x" in zoom_label else (2 if "2x" in zoom_label else (6 if "6x" in zoom_label else 1))
 
-        with st.expander("📁 Checkpoint Diffusion chính", expanded=False):
-            ckpt_path = st.text_input("Đường dẫn Model (.pth / .pt):", value=default_ckpt, key="sidebar_ckpt_path")
-            config_path = st.text_input("Đường dẫn Config (.yml):", value=default_config, key="sidebar_config_path")
+        with st.expander("📁 Checkpoint chính", expanded=False):
+            ckpt_path = st.text_input("Model (.pth / .pt)", value=default_ckpt, key="sidebar_ckpt_path")
+            config_path = st.text_input("Config (.yml)", value=default_config, key="sidebar_config_path")
 
     # Kiểm tra config (bắt buộc để biết kích thước ảnh)
     if not os.path.isfile(config_path):
@@ -1142,16 +1132,16 @@ def main():
         diffusion_error=diffusion_error,
     )
 
-    # ── HEADER GỌN GÀNG, TINH TẾ ─────────────────────────────────────────────
+    # ── HEADER GỌN 1 DÒNG ────────────────────────────────────────────────────
     st.markdown(
         f"""
         <div class="app-header">
             <div class="app-header-left">
-                <h1 class="app-title">✨ AI Diffusion Studio</h1>
-                <p class="app-subtitle">Đánh giá đa tác vụ & đa phương pháp DDRM · So sánh sinh ảnh DDIM / DDPM</p>
+                <div class="app-title">✨ AI Diffusion Studio</div>
+                <span class="app-subtitle">Thực nghiệm DDRM &amp; So sánh DDIM / DDPM</span>
             </div>
             <div class="app-header-badges">
-                <span class="header-pill pill-model">📐 {config.data.image_size}×{config.data.image_size} px</span>
+                <span class="header-pill pill-model">📐 {config.data.image_size}×{config.data.image_size}</span>
                 <span class="header-pill pill-device">⚡ {device_choice.upper()}</span>
             </div>
         </div>
@@ -1163,7 +1153,7 @@ def main():
     tab_restore, tab_generate, tab_guide = st.tabs([
         "🧪 Thực nghiệm DDRM",
         "🎨 Sinh ảnh: DDIM vs DDPM",
-        "📖 Hướng dẫn & Giới thiệu",
+        "📖 Hướng dẫn",
     ])
 
     # ═════════════════════════════════════════════════════════════════════════
@@ -1204,19 +1194,19 @@ def main():
             is_only_ddpm = "Chỉ chạy DDPM" in algo_choice
 
             total_samples = st.select_slider(
-                "Số lượng ảnh sinh (tăng → tạo nhiều khuôn mặt cùng lúc nhưng lâu hơn):",
+                "Số ảnh sinh (tăng → chạy lâu hơn)",
                 options=[1, 2, 4],
                 value=1 if (is_compare or is_only_ddpm) else 4,
                 key="gen_total_samples_slider",
             )
 
         with gen_c2:
-            st.markdown("#### 2. Điều chỉnh số bước & Seed")
+            st.markdown("#### 2. Số bước & Seed")
             if is_compare:
                 step_c1, step_c2 = st.columns(2)
                 with step_c1:
                     ddim_steps = st.slider(
-                        "Số bước DDIM (tăng → mượt hơn; 20 bước đã nét):",
+                        "Bước DDIM (tăng → mượt hơn)",
                         min_value=10,
                         max_value=100,
                         value=20,
@@ -1225,21 +1215,21 @@ def main():
                     )
                 with step_c2:
                     ddpm_steps = st.select_slider(
-                        "Số bước DDPM (cần ~1000 bước mới sạch nhiễu):",
+                        "Bước DDPM (chuẩn 1000)",
                         options=[10, 20, 50, 100, 200, 500, 1000],
                         value=20,
                         key="cmp_ddpm_steps_slider",
                     )
             elif is_only_ddpm:
                 ddpm_steps = st.select_slider(
-                    "Số bước DDPM (tăng → bớt nhiễu hơn; chuẩn $T = 1000$):",
+                    "Bước DDPM (tăng → sạch nhiễu hơn; chuẩn $T=1000$)",
                     options=[10, 20, 50, 100, 200, 500, 1000],
                     value=1000,
                     key="single_ddpm_steps_slider",
                 )
             else:
                 ddim_steps = st.slider(
-                    "Số bước DDIM (tăng → chi tiết mượt hơn nhưng chạy chậm hơn):",
+                    "Bước DDIM (tăng → mượt hơn, chậm hơn)",
                     min_value=10,
                     max_value=100,
                     value=20,
@@ -1247,27 +1237,25 @@ def main():
                     key="single_ddim_steps_slider",
                 )
 
-            col_seed_num, col_seed_btn = st.columns([3, 2])
-            with col_seed_btn:
-                st.write("")
-                st.write("")
-                if st.button("🎲 Đổi Seed", key="gen_rand_seed_btn"):
-                    st.session_state["gen_seed_input"] = int(np.random.randint(0, 999999))
+            col_seed_num, col_seed_btn = st.columns([3, 1.4], vertical_alignment="bottom")
             with col_seed_num:
                 gen_seed = st.number_input(
-                    "Mã số Seed (đổi → sinh khuôn mặt khác từ nhiễu mới):",
+                    "Seed (đổi → khuôn mặt khác)",
                     min_value=0,
                     max_value=999999,
                     value=1235,
                     step=1,
                     key="gen_seed_input",
                 )
+            with col_seed_btn:
+                if st.button("🎲 Đổi", width="stretch", key="gen_rand_seed_btn"):
+                    st.session_state["gen_seed_input"] = int(np.random.randint(0, 999999))
 
             st.write("")
             start_gen_btn = st.button(
                 "🚀 Bắt đầu chạy",
                 type="primary",
-                use_container_width=True,
+                width="stretch",
                 disabled=(model is None),
                 key="gen_start_btn",
             )
@@ -1447,7 +1435,7 @@ def main():
                             file_name=f"ddim_{r_ddim_steps}steps_seed{r_seed}_{idx + 1}.png",
                             mime="image/png",
                             key=f"dl_cmp_ddim_{idx}_{r_seed}_{r_ddim_steps}",
-                            use_container_width=True,
+                            width="stretch",
                         )
 
             with side_c2:
@@ -1481,7 +1469,7 @@ def main():
                             file_name=f"ddpm_{r_ddpm_steps}steps_seed{r_seed}_{idx + 1}.png",
                             mime="image/png",
                             key=f"dl_cmp_ddpm_{idx}_{r_seed}_{r_ddpm_steps}",
-                            use_container_width=True,
+                            width="stretch",
                         )
 
             st.markdown("---")
@@ -1531,7 +1519,7 @@ def main():
                         file_name=f"{used_method.lower()}_{used_steps}steps_{used_seed}_{idx + 1}.png",
                         mime="image/png",
                         key=f"dl_final_{used_method}_{idx}_{used_seed}_{used_steps}",
-                        use_container_width=True,
+                        width="stretch",
                     )
 
     # ═════════════════════════════════════════════════════════════════════════

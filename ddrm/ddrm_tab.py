@@ -417,36 +417,37 @@ def _status_badge_html(status: str) -> str:
     if status == STATUS_RUNNABLE:
         return (
             '<span style="display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;'
-            'font-size:11.5px;font-weight:700;color:#047857;background:#ECFDF5;border:1px solid #A7F3D0;white-space:nowrap;">'
+            'font-size:11px;font-weight:700;color:#047857;background:#ECFDF5;border:1px solid #A7F3D0;white-space:nowrap;">'
             '● Chạy được</span>'
         )
     if status == STATUS_MISSING_CKPT:
         return (
             '<span style="display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;'
-            'font-size:11.5px;font-weight:700;color:#B45309;background:#FFFBEB;border:1px solid #FDE68A;white-space:nowrap;">'
+            'font-size:11px;font-weight:700;color:#B45309;background:#FFFBEB;border:1px solid #FDE68A;white-space:nowrap;">'
             '▲ Thiếu checkpoint</span>'
         )
     return (
         '<span style="display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;'
-        'font-size:11.5px;font-weight:700;color:#64748B;background:#F1F5F9;border:1px solid #CBD5E1;white-space:nowrap;">'
-        '✕ Chưa tích hợp</span>'
+        'font-size:11px;font-weight:700;color:#64748B;background:#F1F5F9;border:1px solid #CBD5E1;white-space:nowrap;">'
+        '✕ Chưa tích hợp cho toán tử này</span>'
     )
 
 
-def _render_compact_legend():
-    """Ultra-clean single-strip provenance legend right beside the task selector."""
-    st.markdown(
-        f"""
-        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:7px 10px;
-                    border-radius:10px;background:#F8FAFC;border:1px solid #E2E8F0;margin:6px 0 10px 0;font-size:11.5px;color:#475569;">
-            <span style="font-weight:700;color:#0F172A;">Chú giải nguồn:</span>
-            {_badge_html("Paper · Bảng …", "paper_table")} <span>có mốc PSNR/SSIM gốc</span>
-            {_badge_html("Paper · Hình …", "paper_figure")} <span>chỉ minh họa định tính</span>
-            {_badge_html("(*) Mở rộng của nhóm", "group_extension")} <span>nhóm tự mở rộng</span>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
+def _render_legend_popover():
+    """Compact clickable provenance legend right beside the task selector (zero visual clutter)."""
+    with st.popover("ℹ️ Nguồn", width="stretch"):
+        st.markdown("**Chú giải nhãn nguồn thí nghiệm**")
+        st.markdown(
+            f"""
+            <div style="display:flex;flex-direction:column;gap:7px;font-size:12.5px;color:#334155;margin:4px 0 8px 0;">
+                <div>{_badge_html("Paper · Bảng …", "paper_table")} &nbsp;Có mốc PSNR/SSIM gốc (chỉ hiện khi khớp đúng bảng, toán tử, nhiễu và phương pháp).</div>
+                <div>{_badge_html("Paper · Hình …", "paper_figure")} &nbsp;Chỉ có hình minh họa định tính trong paper; PSNR/SSIM do nhóm tự đo.</div>
+                <div>{_badge_html("(*) Mở rộng của nhóm", "group_extension")} &nbsp;Tác vụ, mặt nạ, tham số hoặc tổ hợp nhóm tự mở rộng thêm.</div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        st.caption(r"Quy ước cường độ: ảnh $[0, 1] \leftrightarrow$ mô hình $[-1, 1]$ ($\sigma_0 = 2\sigma_y$).")
 
 
 def _infer_inp_mask_from_degraded(input_tensor: torch.Tensor) -> Optional[np.ndarray]:
@@ -470,63 +471,66 @@ def render_sidebar_experiment_checkpoints(
 ) -> Tuple[RuntimeContext, Dict[str, Any]]:
     """Optional DDRM-CC & DGP checkpoint inputs in Sidebar with concise (...) explanations."""
     with st.sidebar:
-        st.markdown("---")
-        st.markdown("### 🧩 Checkpoint nâng cao (tùy chọn)")
-        with st.expander("🎯 DDRM-CC (có điều kiện lớp)", expanded=False):
-            st.caption("Chỉ cần khi chạy biến thể có điều kiện lớp trên ImageNet.")
+        with st.expander("🎯 DDRM-CC (tùy chọn)", expanded=False):
             cc_ckpt = st.text_input(
-                "Checkpoint Diffusion CC (.pt):",
+                "Model CC (.pt)",
                 value="",
                 key="exp_cc_ckpt_path",
-                help="Trọng số guided-diffusion có điều kiện lớp (vd: 256x256_diffusion.pt).",
+                help="Checkpoint guided-diffusion có điều kiện lớp (vd: 256x256_diffusion.pt).",
             )
             cc_cls_ckpt = st.text_input(
-                "Checkpoint Classifier (.pt, tùy chọn):",
+                "Classifier (.pt, tùy chọn)",
                 value="",
                 key="exp_cc_cls_path",
                 help="Bộ phân loại dẫn hướng gradient (vd: 256x256_classifier.pt).",
             )
             cc_img_size = st.selectbox(
-                "Kích thước ảnh CC (phải khớp checkpoint):",
+                "Cỡ ảnh (khớp checkpoint)",
                 [256, 512, 64, 128],
                 index=0,
                 key="exp_cc_img_size",
             )
             cc_class_label = st.number_input(
-                "Nhãn lớp ImageNet (0–999; chọn lớp vật thể cần tái tạo):",
+                "Nhãn lớp (0–999)",
                 min_value=0,
                 max_value=999,
                 value=207,
                 step=1,
                 key="exp_cc_class_id",
+                help="ID lớp ImageNet muốn dẫn hướng phục hồi.",
             )
             cc_scale = st.number_input(
-                "Độ mạnh dẫn hướng lớp (tăng → bám lớp hơn, dễ mất tự nhiên):",
+                "Độ mạnh lớp (tăng → bám lớp hơn)",
                 min_value=0.0,
                 max_value=10.0,
                 value=1.0,
                 step=0.25,
                 key="exp_cc_scale",
+                help="Tăng lên ảnh bám sát nhãn lớp hơn nhưng dễ kém tự nhiên.",
             )
 
-        with st.expander("🧬 DGP (mô hình GAN)", expanded=False):
-            st.caption("DGP cần checkpoint GAN riêng (BigGAN hoặc GAN khuôn mặt 64×64).")
-            gan_ckpt = st.text_input("Checkpoint GAN (.pt / .pth):", value="", key="exp_gan_ckpt_path")
+        with st.expander("🧬 DGP · GAN (tùy chọn)", expanded=False):
+            gan_ckpt = st.text_input(
+                "Checkpoint GAN (.pt/.pth)",
+                value="",
+                key="exp_gan_ckpt_path",
+                help="Cần checkpoint GAN riêng (BigGAN ImageNet hoặc DCGAN khuôn mặt 64×64).",
+            )
             gan_arch = st.selectbox(
-                "Kiến trúc GAN (chọn đúng loại checkpoint):",
+                "Kiến trúc GAN",
                 ["biggan256", "biggan128", "dcgan64", "torchscript"],
                 format_func=lambda a: {
-                    "biggan256": "BigGAN 256×256 (ImageNet)",
-                    "biggan128": "BigGAN 128×128 (ImageNet)",
-                    "dcgan64": "DCGAN 64×64 (Khuôn mặt)",
-                    "torchscript": "TorchScript GAN (.pt)",
+                    "biggan256": "BigGAN 256×256",
+                    "biggan128": "BigGAN 128×128",
+                    "dcgan64": "DCGAN 64×64 (mặt)",
+                    "torchscript": "TorchScript (.pt)",
                 }[a],
                 index=2,
                 key="exp_gan_arch",
             )
-            gan_img_size = st.selectbox("Kích thước đầu ra GAN:", [64, 128, 256], index=0, key="exp_gan_img_size")
+            gan_img_size = st.selectbox("Cỡ ảnh GAN", [64, 128, 256], index=0, key="exp_gan_img_size")
             gan_class_id = st.number_input(
-                "Nhãn lớp GAN (0–999; dùng cho BigGAN):",
+                "Nhãn lớp BigGAN (0–999)",
                 min_value=0,
                 max_value=999,
                 value=207,
@@ -535,7 +539,7 @@ def render_sidebar_experiment_checkpoints(
             )
 
     cc_ready = False
-    cc_reason = "Cần checkpoint diffusion có điều kiện lớp (vd: ImageNet) + nhãn lớp"
+    cc_reason = "Cần ckpt có điều kiện lớp + nhãn (cài ở Sidebar)"
     if cc_ckpt.strip():
         if not os.path.isfile(cc_ckpt.strip()):
             cc_reason = f"Không thấy file: {os.path.basename(cc_ckpt.strip())}"
@@ -547,14 +551,14 @@ def render_sidebar_experiment_checkpoints(
     gan_reason = "Cần checkpoint GAN tương thích"
     if gan_ckpt.strip():
         if not os.path.isfile(gan_ckpt.strip()):
-            gan_reason = f"Cần checkpoint GAN tương thích (không thấy file)"
+            gan_reason = "Cần checkpoint GAN tương thích (không thấy file)"
         else:
             gan_ready = True
-            gan_reason = f"Sẵn sàng · GAN {gan_arch}"
+            gan_reason = f"GAN {gan_arch}"
 
     image_size = int(config.data.image_size)
     dataset_name = str(getattr(config.data, "dataset", "CelebA_HQ"))
-    ds_label = "Khuôn mặt 64 × 64 (CelebA-HQ)" if (image_size == 64 and "celeba" in dataset_name.lower()) else f"{dataset_name} {image_size} × {image_size}"
+    ds_label = "Khuôn mặt 64 × 64" if (image_size == 64 and "celeba" in dataset_name.lower()) else f"{dataset_name} {image_size} × {image_size}"
     ckpt_base = os.path.basename(default_ckpt_path) if default_ckpt_path else "N/A"
     ckpt_label = f"checkpoint của nhóm ({ckpt_base})" if ckpt_base == "ckpt_708000.pth" else ckpt_base
 
@@ -657,7 +661,7 @@ def _render_h_visualizer_section(meas: SharedMeasurement, config: Any, zoom_fact
     disp_size = min(max(sz * zoom_factor, 192), 256)
     picker = _get_pixel_picker()
 
-    st.caption(f"Toán tử đang dùng: `{meas.op_meta['summary']}` · Mô hình tuyến tính $y = Hx + z$")
+    st.caption(f"Toán tử: `{meas.op_meta['summary']}`")
 
     if task_id in ("sr_block", "sr_bicubic"):
         y_dim = meas.op_meta["y_dim"]
@@ -671,7 +675,7 @@ def _render_h_visualizer_section(meas: SharedMeasurement, config: Any, zoom_fact
         col_click, col_orig, col_kernel = st.columns([1.1, 1, 1], gap="medium")
 
         with col_click:
-            st.markdown("**1. Bấm chọn 1 pixel trên ảnh đo $y$**")
+            st.markdown("**1. Bấm chọn pixel trên $y$**")
             lr_01 = ((meas.y_0.detach().cpu().view(3, y_dim, y_dim) + 1.0) / 2.0).clamp(0.0, 1.0)
             lr_pil = tensor01_to_pil(lr_01.unsqueeze(0))
             if picker is not None:
@@ -682,7 +686,7 @@ def _render_h_visualizer_section(meas: SharedMeasurement, config: Any, zoom_fact
                         "display_size": 216,
                         "sel_r": int(st.session_state[r_key]),
                         "sel_c": int(st.session_state[c_key]),
-                        "hint": f"Bấm ô ảnh đo ({y_dim}×{y_dim}) • ({st.session_state[r_key]}, {st.session_state[c_key]})",
+                        "hint": f"Pixel ({st.session_state[r_key]}, {st.session_state[c_key]}) / {y_dim}×{y_dim}",
                     },
                     key=f"picker_sr_{task_id}_{y_dim}_{meas.image_name}",
                     on_picked_change=lambda: None,
@@ -697,21 +701,21 @@ def _render_h_visualizer_section(meas: SharedMeasurement, config: Any, zoom_fact
                         st.rerun()
 
             rc1, rc2 = st.columns(2)
-            sel_r = rc1.number_input("Hàng $r_y$ (tọa độ dọc):", min_value=0, max_value=y_dim - 1, key=r_key, step=1)
-            sel_c = rc2.number_input("Cột $c_y$ (tọa độ ngang):", min_value=0, max_value=y_dim - 1, key=c_key, step=1)
+            sel_r = rc1.number_input("Hàng $r_y$", min_value=0, max_value=y_dim - 1, key=r_key, step=1)
+            sel_c = rc2.number_input("Cột $c_y$", min_value=0, max_value=y_dim - 1, key=c_key, step=1)
 
         vis = inspect_sr_pixel(meas, config, int(sel_r), int(sel_c), display_size=disp_size)
         with col_orig:
-            st.markdown("**2. Vùng ảnh gốc $x$ đóng góp**")
+            st.markdown("**2. Vùng ảnh gốc $x$**")
             st.image(vis["orig_marked_pil"], caption=f"Hàng {vis['rows'].min()}..{vis['rows'].max()}, cột {vis['cols'].min()}..{vis['cols'].max()}", width=216)
-            st.image(vis["patch_pil"], caption="Vùng pixel gốc phóng to", width=136)
+            st.image(vis["patch_pil"], caption="Patch phóng to", width=132)
 
         with col_kernel:
-            st.markdown("**3. Trọng số của toán tử $H$**")
+            st.markdown("**3. Trọng số $H$**")
             st.image(vis["kernel_pil"], width=216)
             st.caption(vis["weight_note"])
 
-        st.markdown(f"**4. Phép tính $y({int(sel_r)}, {int(sel_c)}) = \\sum w_{{pq}}\\,x_{{pq}} + z$ theo 3 kênh màu:**")
+        st.markdown(f"**4. Phép tính $y({int(sel_r)}, {int(sel_c)}) = \\sum w_{{pq}}\\,x_{{pq}} + z$**")
         st.dataframe(pd.DataFrame(vis["calc_table"]), width="stretch", hide_index=True)
 
     elif task_id in ("deblur_uni", "deblur_aniso", "deblur_gauss"):
@@ -725,7 +729,7 @@ def _render_h_visualizer_section(meas: SharedMeasurement, config: Any, zoom_fact
         col_k, col_pick, col_nb = st.columns([1.1, 1.1, 1], gap="medium")
 
         with col_pick:
-            st.markdown("**2. Bấm chọn vị trí $(r, c)$ trên ảnh mờ**")
+            st.markdown("**2. Chọn vị trí $(r, c)$ trên ảnh mờ**")
             if picker is not None:
                 res_pick = picker(
                     data={
@@ -734,7 +738,7 @@ def _render_h_visualizer_section(meas: SharedMeasurement, config: Any, zoom_fact
                         "display_size": 216,
                         "sel_r": int(st.session_state[r_key]),
                         "sel_c": int(st.session_state[c_key]),
-                        "hint": f"Bấm ảnh mờ ({sz}×{sz}) • ({st.session_state[r_key]}, {st.session_state[c_key]})",
+                        "hint": f"Pixel ({st.session_state[r_key]}, {st.session_state[c_key]}) / {sz}×{sz}",
                     },
                     key=f"picker_deb_{task_id}_{meas.image_name}",
                     on_picked_change=lambda: None,
@@ -748,50 +752,49 @@ def _render_h_visualizer_section(meas: SharedMeasurement, config: Any, zoom_fact
                         st.session_state[c_key] = int(picked_val["c"])
                         st.rerun()
             rc1, rc2 = st.columns(2)
-            sel_r = rc1.number_input("Hàng $r$:", min_value=0, max_value=sz - 1, key=r_key, step=1)
-            sel_c = rc2.number_input("Cột $c$:", min_value=0, max_value=sz - 1, key=c_key, step=1)
+            sel_r = rc1.number_input("Hàng $r$", min_value=0, max_value=sz - 1, key=r_key, step=1)
+            sel_c = rc2.number_input("Cột $c$", min_value=0, max_value=sz - 1, key=c_key, step=1)
 
         vis = inspect_deblur_operator(meas, config, int(sel_r), int(sel_c), display_size=disp_size)
 
         with col_k:
-            st.markdown("**1. Bản đồ nhiệt kernel $K$**")
+            st.markdown("**1. Kernel $K$**")
             st.image(vis["kernel_pil"], width=230)
             st.caption(
-                f"Biên `{vis['boundary']}` · Ngưỡng $\\text{{ZERO}} = {vis['zero_threshold']}$ "
-                f"→ cắt về $0$: **{vis['num_zeroed_2d']}/{vis['total_2d']}** giá trị kỳ dị ({100.0 * vis['num_zeroed_2d'] / vis['total_2d']:.1f}%)."
+                f"Biên `{vis['boundary']}` · $\\text{{ZERO}} = {vis['zero_threshold']}$ "
+                f"→ cắt **{vis['num_zeroed_2d']}/{vis['total_2d']}** SV ({100.0 * vis['num_zeroed_2d'] / vis['total_2d']:.1f}%)."
             )
 
         with col_nb:
-            st.markdown("**3. Vùng lân cận ảnh gốc $x$**")
-            st.image(vis["orig_marked_pil"], caption="Khung lân cận quanh $(r, c)$", width=204)
-            pad_note = f" (ô xanh đậm = ngoài biên `{vis['boundary']}`)" if vis["oob_cells"] > 0 else ""
-            st.image(vis["patch_pil"], caption=f"Patch lân cận{pad_note}", width=136)
+            st.markdown("**3. Vùng lân cận $x$**")
+            st.image(vis["orig_marked_pil"], width=204)
+            pad_note = f" (xanh đậm = ngoài biên)" if vis["oob_cells"] > 0 else ""
+            st.image(vis["patch_pil"], caption=f"Patch lân cận{pad_note}", width=132)
 
-        st.markdown(f"**4. Kết quả tích chập tại $({int(sel_r)}, {int(sel_c)})$** (tổng trọng số $= {vis['effective_weight_sum']:.4f}$):")
+        st.markdown(f"**4. Tích chập tại $({int(sel_r)}, {int(sel_c)})$** (tổng trọng số $= {vis['effective_weight_sum']:.4f}$)")
         st.dataframe(pd.DataFrame(vis["calc_table"]), width="stretch", hide_index=True)
 
-        with st.expander("📉 Phổ giá trị kỳ dị 1D & ngưỡng cắt ZERO", expanded=False):
-            st.line_chart(vis["sv_1d_df"].set_index("Chỉ số"), height=190)
+        with st.expander("📉 Phổ giá trị kỳ dị 1D", expanded=False):
+            st.line_chart(vis["sv_1d_df"].set_index("Chỉ số"), height=180)
 
     elif task_id == "inpainting":
         show_overlay = st.toggle(
-            "Bật lớp phủ đỏ lên vùng pixel bị mất (tắt → xem ảnh đo bị che đen)",
+            "Hiện lớp phủ đỏ trên vùng mất (tắt → xem ảnh đo bị che đen)",
             value=True,
             key="hvis_inp_overlay_toggle",
         )
-        vis = inspect_inpainting_operator(meas, show_overlay=show_overlay, display_size=224)
+        vis = inspect_inpainting_operator(meas, show_overlay=show_overlay, display_size=220)
         c1, c2, c3 = st.columns([1, 1, 1], gap="medium")
         with c1:
-            st.markdown("**1. Mặt nạ nhị phân** (Trắng = giữ, Đỏ = mất)")
-            st.image(vis["mask_pil"], width=220)
+            st.markdown("**Mặt nạ** (Trắng = giữ, Đỏ = mất)")
+            st.image(vis["mask_pil"], width=216)
         with c2:
-            title_v = "2. Ảnh gốc + lớp phủ vùng mất" if show_overlay else "2. Phép đo $y$ (vùng mất tô đen)"
+            title_v = "Ảnh gốc + vùng mất" if show_overlay else "Phép đo $y$ (che đen)"
             st.markdown(f"**{title_v}**")
-            st.image(vis["view_pil"], width=220)
+            st.image(vis["view_pil"], width=216)
         with c3:
-            st.markdown("**3. Thống kê mặt nạ**")
-            st.metric("Tỷ lệ pixel bị mất", f"{vis['missing_ratio'] * 100:.1f}%")
-            st.metric("Số pixel mất / tổng", f"{vis['missing_pixels']:,} / {vis['total_pixels']:,}")
+            st.metric("Tỷ lệ mất", f"{vis['missing_ratio'] * 100:.1f}%")
+            st.metric("Pixel mất / tổng", f"{vis['missing_pixels']:,} / {vis['total_pixels']:,}")
             st.caption(f"{vis['mask_desc']} · Seed `{vis['mask_seed']}`")
 
     elif task_id == "color":
@@ -804,7 +807,7 @@ def _render_h_visualizer_section(meas: SharedMeasurement, config: Any, zoom_fact
 
         col_p, col_g, col_calc = st.columns([1.05, 1.0, 1.3], gap="medium")
         with col_p:
-            st.markdown("**1. Bấm chọn 1 pixel trên ảnh gốc (RGB)**")
+            st.markdown("**1. Chọn pixel ảnh gốc (RGB)**")
             if picker is not None:
                 res_pick = picker(
                     data={
@@ -813,7 +816,7 @@ def _render_h_visualizer_section(meas: SharedMeasurement, config: Any, zoom_fact
                         "display_size": 216,
                         "sel_r": int(st.session_state[r_key]),
                         "sel_c": int(st.session_state[c_key]),
-                        "hint": f"Bấm chọn pixel ({st.session_state[r_key]}, {st.session_state[c_key]})",
+                        "hint": f"Pixel ({st.session_state[r_key]}, {st.session_state[c_key]})",
                     },
                     key=f"picker_color_{meas.image_name}",
                     on_picked_change=lambda: None,
@@ -826,16 +829,16 @@ def _render_h_visualizer_section(meas: SharedMeasurement, config: Any, zoom_fact
                         st.session_state[c_key] = int(picked_val["c"])
                         st.rerun()
             rc1, rc2 = st.columns(2)
-            sel_r = rc1.number_input("Hàng $r$:", min_value=0, max_value=sz - 1, key=r_key, step=1)
-            sel_c = rc2.number_input("Cột $c$:", min_value=0, max_value=sz - 1, key=c_key, step=1)
+            sel_r = rc1.number_input("Hàng $r$", min_value=0, max_value=sz - 1, key=r_key, step=1)
+            sel_c = rc2.number_input("Cột $c$", min_value=0, max_value=sz - 1, key=c_key, step=1)
 
         vis = inspect_colorization_pixel(meas, config, int(sel_r), int(sel_c), display_size=disp_size)
         with col_g:
-            st.markdown("**2. Quan sát xám $y = Hx$**")
-            st.image(vis["gray_marked_pil"], width=216, caption=f"Pixel xám $y({vis['r']}, {vis['c']})$")
+            st.markdown("**2. Ảnh xám $y = Hx$**")
+            st.image(vis["gray_marked_pil"], width=216)
 
         with col_calc:
-            st.markdown("**3. Công thức gộp 3 kênh RGB → 1 độ xám**")
+            st.markdown("**3. Phép gộp RGB → Xám**")
             r01, g01, b01 = vis["rgb_01"]
             r255, g255, b255 = vis["rgb_255"]
             w0, w1, w2 = vis["weights"]
@@ -843,12 +846,12 @@ def _render_h_visualizer_section(meas: SharedMeasurement, config: Any, zoom_fact
             alt1, alt2 = vis["alt_colors_255"]
             st.markdown(
                 f"""
-                <div style="display:flex;align-items:center;gap:10px;background:#FFFFFF;border:1px solid #E2E8F0;border-radius:10px;padding:10px 12px;margin-bottom:8px;">
-                    <div style="width:38px;height:38px;border-radius:8px;background:rgb({r255},{g255},{b255});border:1px solid #94A3B8;"></div>
+                <div style="display:flex;align-items:center;gap:10px;background:#FFFFFF;border:1px solid #E2E8F0;border-radius:10px;padding:9px 12px;margin-bottom:8px;">
+                    <div style="width:34px;height:34px;border-radius:8px;background:rgb({r255},{g255},{b255});border:1px solid #94A3B8;"></div>
                     <div style="font-size:12.5px;"><b>RGB</b> ({r255}, {g255}, {b255})</div>
                     <div style="font-size:16px;font-weight:800;color:#4F46E5;">→</div>
-                    <div style="width:38px;height:38px;border-radius:8px;background:rgb({gy},{gy},{gy});border:1px solid #94A3B8;"></div>
-                    <div style="font-size:12.5px;"><b>Xám</b> {gy} ({vis['gray_meas_01']:.3f})</div>
+                    <div style="width:34px;height:34px;border-radius:8px;background:rgb({gy},{gy},{gy});border:1px solid #94A3B8;"></div>
+                    <div style="font-size:12.5px;"><b>Xám</b> {gy}</div>
                 </div>
                 """,
                 unsafe_allow_html=True,
@@ -859,9 +862,9 @@ def _render_h_visualizer_section(meas: SharedMeasurement, config: Any, zoom_fact
             st.markdown(
                 f"""
                 <div style="font-size:12px;color:#475569;">
-                    <b>Ví dụ màu khác cho cùng độ xám:</b>
-                    <span style="display:inline-block;width:13px;height:13px;background:rgb({alt1[0]},{alt1[1]},{alt1[2]});border:1px solid #64748B;vertical-align:middle;border-radius:3px;"></span> ({alt1[0]},{alt1[1]},{alt1[2]}) &nbsp;·&nbsp;
-                    <span style="display:inline-block;width:13px;height:13px;background:rgb({alt2[0]},{alt2[1]},{alt2[2]});border:1px solid #64748B;vertical-align:middle;border-radius:3px;"></span> ({alt2[0]},{alt2[1]},{alt2[2]})
+                    <b>Màu khác cùng độ xám:</b>
+                    <span style="display:inline-block;width:12px;height:12px;background:rgb({alt1[0]},{alt1[1]},{alt1[2]});border:1px solid #64748B;vertical-align:middle;border-radius:3px;"></span> ({alt1[0]},{alt1[1]},{alt1[2]}) ·
+                    <span style="display:inline-block;width:12px;height:12px;background:rgb({alt2[0]},{alt2[1]},{alt2[2]});border:1px solid #64748B;vertical-align:middle;border-radius:3px;"></span> ({alt2[0]},{alt2[1]},{alt2[2]})
                 </div>
                 """,
                 unsafe_allow_html=True,
@@ -871,32 +874,31 @@ def _render_h_visualizer_section(meas: SharedMeasurement, config: Any, zoom_fact
         vis = inspect_denoising_operator(meas, config, display_size=216)
         c1, c2, c3 = st.columns(3, gap="medium")
         with c1:
-            st.markdown("**1. Ảnh sạch $Hx = x$**")
-            st.image(vis["hx_pil"], width=216, caption="Toán tử đơn vị $H = I$")
+            st.markdown("**Ảnh sạch $Hx = x$**")
+            st.image(vis["hx_pil"], width=216, caption="$H = I$")
         with c2:
-            st.markdown(r"**2. Nhiễu cộng $z \sim \mathcal{N}(0, \sigma_y^2 I)$**")
-            st.image(vis["z_pil"], width=216, caption=f"Độ lệch chuẩn đo được: {vis['z_std_01']:.3f} (miền [0, 1])")
+            st.markdown(r"**Nhiễu $z \sim \mathcal{N}(0, \sigma_y^2 I)$**")
+            st.image(vis["z_pil"], width=216, caption=f"Đo thực tế: {vis['z_std_01']:.3f}")
         with c3:
-            st.markdown("**3. Phép đo $y = x + z$**")
+            st.markdown("**Phép đo $y = x + z$**")
             st.image(vis["y_pil"], width=216, caption=f"SNR ≈ {vis['snr_db']:.2f} dB")
-        st.info(
-            rf"**Quy ước miền cường độ:** $\sigma_y = {vis['sigma_y_01']:.3f}$ trên miền ảnh $[0, 1]$ "
-            rf"$\;\Longleftrightarrow\;$ $\sigma_0 = 2\sigma_y = {vis['sigma_0_m11']:.3f}$ trên miền mạng diffusion $[-1, 1]$."
+        st.caption(
+            rf"Miền cường độ: $\sigma_y = {vis['sigma_y_01']:.3f}$ trên $[0, 1]$ $\leftrightarrow$ $\sigma_0 = 2\sigma_y = {vis['sigma_0_m11']:.3f}$ trên $[-1, 1]$."
         )
 
     elif task_id == "cs":
-        vis = inspect_cs_operator(meas, config, display_size=192)
+        vis = inspect_cs_operator(meas, config, display_size=188)
         m1, m2, m3, m4 = st.columns(4)
-        m1.metric("Hệ số giữ / kênh", f"{vis['keep_count_per_ch']:,} / {vis['total_per_ch']:,}")
-        m2.metric("Tổng phép đo m / n", f"{vis['keep_count_total']:,} / {vis['total_dim']:,}")
+        m1.metric("Giữ / kênh", f"{vis['keep_count_per_ch']:,} / {vis['total_per_ch']:,}")
+        m2.metric("Tổng m / n", f"{vis['keep_count_total']:,} / {vis['total_dim']:,}")
         m3.metric("Tỷ lệ giữ", f"{vis['keep_ratio_actual'] * 100:.1f}%")
         m4.metric("Hệ số nén", f"{vis['compression_factor']:.2f}×")
 
         c1, c2, c3, c4 = st.columns(4, gap="small")
-        c1.image(vis["sel_pil"], caption=f"Sơ đồ chọn hệ số (seed {vis['perm_seed']})", width=184)
-        c2.image(vis["spec_full_pil"], caption="Phổ FWHT đầy đủ", width=184)
-        c3.image(vis["spec_kept_pil"], caption="Các hệ số giữ lại", width=184)
-        c4.image(vis["pinv_pil"], caption="Nghịch đảo giả $H^\\dagger y$", width=184)
+        c1.image(vis["sel_pil"], caption=f"Sơ đồ chọn (seed {vis['perm_seed']})", width=180)
+        c2.image(vis["spec_full_pil"], caption="Phổ FWHT gốc", width=180)
+        c3.image(vis["spec_kept_pil"], caption="Hệ số giữ lại", width=180)
+        c4.image(vis["pinv_pil"], caption="Nghịch đảo giả $H^\\dagger y$", width=180)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -919,95 +921,89 @@ def render_ddrm_experiment_tab(
     if "exp_task_id" not in st.session_state:
         _apply_preset_to_state("demo_default")
 
-    # ── TOP STRIP: ACTUAL RUNTIME CONDITION + QUICK PRESET ───────────────────
+    # ── TOP BAR: ACTUAL CONDITION + QUICK PRESET ─────────────────────────────
     with st.container(border=True):
-        top_l, top_r = st.columns([1.25, 1.35], gap="medium")
+        top_l, top_r = st.columns([1.2, 1.4], gap="medium", vertical_alignment="center")
         with top_l:
             st.markdown(
                 f"""
-                <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.4px;color:#64748B;">
-                    Điều kiện chạy thực tế (tách riêng khỏi mốc Paper)
+                <div style="font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:0.4px;color:#64748B;">
+                    Điều kiện chạy thực tế (tách riêng mốc Paper)
                 </div>
-                <div style="font-size:14px;font-weight:800;color:#0F172A;margin:2px 0 6px 0;">
+                <div style="font-size:13.5px;font-weight:700;color:#0F172A;margin-top:2px;">
                     🖥️ {ctx.dataset_label} · {ctx.diffusion_ckpt_label} · {ctx.device.upper()}
-                </div>
-                <div style="display:flex;flex-wrap:wrap;gap:6px;">
-                    <span style="padding:2px 9px;border-radius:999px;font-size:11px;font-weight:700;background:#EFF6FF;color:#1D4ED8;border:1px solid #BFDBFE;">
-                        Ảnh [0, 1] ↔ Mô hình [-1, 1]
-                    </span>
-                    <span style="padding:2px 9px;border-radius:999px;font-size:11px;font-weight:700;background:{'#ECFDF5' if ctx.cc_ready else '#FFFBEB'};color:{'#047857' if ctx.cc_ready else '#B45309'};border:1px solid {'#A7F3D0' if ctx.cc_ready else '#FDE68A'};">
-                        DDRM-CC: {'Sẵn sàng' if ctx.cc_ready else 'Thiếu ckpt CC'}
-                    </span>
-                    <span style="padding:2px 9px;border-radius:999px;font-size:11px;font-weight:700;background:{'#ECFDF5' if ctx.gan_ready else '#FFFBEB'};color:{'#047857' if ctx.gan_ready else '#B45309'};border:1px solid {'#A7F3D0' if ctx.gan_ready else '#FDE68A'};">
-                        DGP: {'Sẵn sàng' if ctx.gan_ready else 'Thiếu ckpt GAN'}
-                    </span>
                 </div>
                 """,
                 unsafe_allow_html=True,
             )
         with top_r:
             preset_keys = list(EXPERIMENT_PRESETS.keys())
-            p_c1, p_c2 = st.columns([3.5, 1.0])
+            p_c1, p_c2 = st.columns([3.3, 1.0], vertical_alignment="bottom")
             with p_c1:
                 chosen_preset = st.selectbox(
-                    "⚡ Preset nhanh (nạp sẵn tham số theo Bảng/Hình paper):",
+                    "⚡ Preset mẫu (nạp sẵn cấu hình paper)",
                     preset_keys,
                     format_func=lambda k: EXPERIMENT_PRESETS[k]["label"],
                     index=0,
                     key="exp_preset_select",
+                    help="Chọn thí nghiệm mẫu theo Bảng/Hình paper rồi bấm Áp dụng.",
                 )
             with p_c2:
-                st.write("")
-                st.write("")
-                if st.button("⚡ Nạp", width="stretch", key="exp_apply_preset_btn"):
+                if st.button("Áp dụng", width="stretch", key="exp_apply_preset_btn"):
                     _apply_preset_to_state(chosen_preset)
                     st.rerun()
 
     # ── STEP 1 & STEP 2: TWO BALANCED CARDS ──────────────────────────────────
-    col_left, col_right = st.columns([1.12, 1.0], gap="medium")
+    col_left, col_right = st.columns([1.08, 1.0], gap="medium")
 
     with col_left:
         with st.container(border=True):
-            st.markdown("#### ① Tác vụ & toán tử $H$")
+            h_l, h_r = st.columns([2.2, 1.15], vertical_alignment="center")
+            with h_l:
+                st.markdown("#### ① Tác vụ & Tham số")
+            with h_r:
+                _render_legend_popover()
+
             task_keys = list(TASK_CATALOG.keys())
             task_id = st.selectbox(
-                "Tác vụ phục hồi (loại hư tổn cần giải ngược):",
+                "Tác vụ phục hồi",
                 task_keys,
                 format_func=lambda k: f"{TASK_CATALOG[k]['icon']} {TASK_CATALOG[k]['name']}",
                 key="exp_task_id",
             )
+
             t_info = TASK_CATALOG[task_id]
-            st.caption(t_info["desc"])
-            _render_compact_legend()
+            provenance_slot = st.container()
 
             task_params: Dict[str, Any] = {}
             custom_mask_np: Optional[np.ndarray] = None
 
             if task_id == "sr_block":
-                c1, c2 = st.columns(2)
+                c1, c2 = st.columns(2, vertical_alignment="bottom")
                 with c1:
                     valid_factors = [f for f in [2, 4, 8, 16] if image_size % f == 0]
                     cur_f = st.session_state.get("exp_sr_factor", 4)
                     if cur_f not in valid_factors:
                         cur_f = valid_factors[0]
                     factor = st.selectbox(
-                        "Tỷ lệ giảm mẫu (tăng → ảnh nhỏ & khó hơn):",
+                        "Tỷ lệ giảm (tăng → khó hơn)",
                         valid_factors,
                         index=valid_factors.index(cur_f),
-                        format_func=lambda f: f"×{f} (khối {f}×{f} → {image_size // f}×{image_size // f})",
+                        format_func=lambda f: f"×{f} ({image_size // f}×{image_size // f})",
                         key="exp_sr_block_factor_ui",
+                        help="Mỗi pixel đầu ra là trung bình một khối r×r trên ảnh gốc.",
                     )
                     st.session_state["exp_sr_factor"] = factor
                 with c2:
                     sigma_y = st.number_input(
-                        r"Độ nhiễu đo $\sigma_y$ (0 = sạch; tăng → nhiều hạt nhiễu hơn):",
+                        r"Nhiễu $\sigma_y$ (tăng → nhiễu hơn)",
                         min_value=0.0,
                         max_value=1.0,
                         value=float(st.session_state.get("exp_sigma_y", 0.05)),
                         step=0.01,
                         format="%.3f",
                         key="exp_sigma_y_ui_sr_block",
-                        help="Độ lệch chuẩn nhiễu Gaussian trên miền ảnh [0, 1]. Trong mô hình [-1, 1] sẽ tự nhân đôi thành σ₀ = 2σ_y.",
+                        help="Nhiễu Gaussian trên miền [0, 1] (trong mô hình [-1, 1] là σ₀ = 2σ_y). 0 = sạch.",
                     )
                     st.session_state["exp_sigma_y"] = sigma_y
                 task_params = {"factor": int(factor), "sigma_y": float(sigma_y)}
@@ -1020,35 +1016,38 @@ def render_ddrm_experiment_tab(
                     if cur_f not in valid_factors:
                         cur_f = 4 if 4 in valid_factors else valid_factors[0]
                     factor = st.selectbox(
-                        "Tỷ lệ giảm mẫu bicubic (tăng → mất nhiều chi tiết hơn):",
+                        "Tỷ lệ bicubic (tăng → khó hơn)",
                         valid_factors,
                         index=valid_factors.index(cur_f),
                         format_func=lambda f: f"×{f}" + (" (Bảng 7–8)" if f == 4 else " (*)"),
                         key="exp_sr_bicubic_factor_ui",
+                        help="Toán tử giảm mẫu bằng kernel bicubic (tách riêng với bicubic phóng ảnh đối chứng).",
                     )
                     st.session_state["exp_sr_factor"] = factor
                 with c2:
                     sigma_y = st.number_input(
-                        r"Độ nhiễu đo $\sigma_y$ (0 = sạch; tăng → nhiều nhiễu hơn):",
+                        r"Nhiễu $\sigma_y$ (tăng → nhiễu hơn)",
                         min_value=0.0,
                         max_value=1.0,
                         value=float(st.session_state.get("exp_sigma_y", 0.0)),
                         step=0.01,
                         format="%.3f",
                         key="exp_sigma_y_ui_sr_bic",
+                        help="Nhiễu Gaussian trên miền [0, 1] (σ₀ = 2σ_y). 0 = sạch.",
                     )
                     st.session_state["exp_sigma_y"] = sigma_y
                 zero_thr = st.number_input(
-                    r"Ngưỡng cắt giá trị kỳ dị $\text{ZERO}$ (cắt SV nhỏ về 0; tăng → ổn định hơn nhưng giảm nét):",
+                    r"Ngưỡng $\text{ZERO}$ (tăng → ổn định, bớt nét)",
                     min_value=0.0,
                     max_value=0.2,
                     value=float(st.session_state.get("exp_zero_thr", 0.03)),
                     step=0.005,
                     format="%.3f",
                     key="exp_zero_thr_ui_bic",
+                    help="Cắt giá trị kỳ dị nhỏ hơn ngưỡng về 0 để tránh khuếch đại nhiễu.",
                 )
                 st.session_state["exp_zero_thr"] = zero_thr
-                st.caption(r"Tách rõ: $H_{\text{bicubic}}$ tạo ảnh đo nhỏ; **Bicubic phóng ảnh** là đối chứng.")
+                st.caption(r"Toán tử $H$: giảm mẫu bicubic (khác đối chứng phóng ảnh bicubic).")
                 task_params = {"factor": int(factor), "sigma_y": float(sigma_y), "zero_threshold": float(zero_thr)}
 
             elif task_id == "deblur_uni":
@@ -1057,7 +1056,7 @@ def render_ddrm_experiment_tab(
                     k_opts = [5, 7, 9, 11]
                     cur_k = int(st.session_state.get("exp_deblur_k", 9))
                     k_size = st.selectbox(
-                        "Kích thước kernel (tăng → vùng nhòe rộng hơn):",
+                        "Kernel (tăng → nhòe rộng hơn)",
                         k_opts,
                         index=k_opts.index(cur_k) if cur_k in k_opts else 2,
                         format_func=lambda k: f"{k}×{k}" + (" (Paper)" if k == 9 else " (*)"),
@@ -1065,33 +1064,36 @@ def render_ddrm_experiment_tab(
                     )
                 with c2:
                     sigma_y = st.number_input(
-                        r"Độ nhiễu đo $\sigma_y$ (0 = sạch; tăng → ảnh nhiễu hơn):",
+                        r"Nhiễu $\sigma_y$ (tăng → nhiễu hơn)",
                         min_value=0.0,
                         max_value=1.0,
                         value=float(st.session_state.get("exp_sigma_y", 0.0)),
                         step=0.01,
                         format="%.3f",
                         key="exp_sigma_y_ui_deb_uni",
+                        help="Nhiễu Gaussian trên miền [0, 1] (σ₀ = 2σ_y). 0 = sạch.",
                     )
                     st.session_state["exp_sigma_y"] = sigma_y
                 c3, c4 = st.columns(2)
                 with c3:
                     boundary = st.selectbox(
-                        "Quy ước biên (zero-pad = chuẩn paper; reflect = rìa bớt tối):",
+                        "Biên (zero = chuẩn paper)",
                         ["zero", "reflect"],
                         index=0 if st.session_state.get("exp_deblur_boundary", "zero") == "zero" else 1,
                         format_func=lambda b: "zero-pad (Paper)" if b == "zero" else "reflect (*)",
                         key="exp_deb_uni_bnd_ui",
+                        help="Cách đệm rìa ảnh khi tích chập: zero-pad (chuẩn paper) hoặc reflect (rìa sáng hơn).",
                     )
                 with c4:
                     zero_thr = st.number_input(
-                        r"Ngưỡng $\text{ZERO}$ (cắt SV nhỏ; tăng → bớt nhiễu nhưng mờ hơn):",
+                        r"Ngưỡng $\text{ZERO}$ (cắt SV nhỏ)",
                         min_value=0.0,
                         max_value=0.2,
                         value=float(st.session_state.get("exp_zero_thr", 0.03)),
                         step=0.005,
                         format="%.3f",
                         key="exp_deb_uni_zero_ui",
+                        help="Tăng lên giúp ổn định hơn khi có nhiễu nhưng ảnh hơi mờ hơn (chuẩn = 0.03).",
                     )
                 task_params = {
                     "kernel_size": int(k_size),
@@ -1104,26 +1106,28 @@ def render_ddrm_experiment_tab(
                 c1, c2 = st.columns(2)
                 with c1:
                     sh = st.number_input(
-                        r"Độ mờ ngang $\sigma_x$ (tăng → vệt mờ ngang dài hơn; Paper = 20):",
+                        r"Mờ ngang $\sigma_x$ (tăng → vệt dài hơn)",
                         min_value=0.2,
                         max_value=50.0,
                         value=float(st.session_state.get("exp_aniso_sh", 20.0)),
                         step=1.0,
                         key="exp_aniso_sh_ui",
+                        help="Độ lệch chuẩn Gaussian theo trục ngang (chuẩn Bảng 7–8 = 20).",
                     )
                 with c2:
                     sv = st.number_input(
-                        r"Độ mờ dọc $\sigma_y$ (tăng → mờ mạnh hơn theo chiều dọc; Paper = 1):",
+                        r"Mờ dọc $\sigma_y$ (tăng → mờ dọc hơn)",
                         min_value=0.2,
                         max_value=50.0,
                         value=float(st.session_state.get("exp_aniso_sv", 1.0)),
                         step=0.5,
                         key="exp_aniso_sv_ui",
+                        help="Độ lệch chuẩn Gaussian theo trục dọc (chuẩn Bảng 7–8 = 1).",
                     )
                 c3, c4 = st.columns(2)
                 with c3:
                     sigma_y = st.number_input(
-                        r"Nhiễu đo $\sigma_{\text{noise}}$ (0 = sạch; tăng → nhiều nhiễu hơn):",
+                        r"Nhiễu đo $\sigma$ (tăng → nhiều hạt hơn)",
                         min_value=0.0,
                         max_value=1.0,
                         value=float(st.session_state.get("exp_sigma_y", 0.0)),
@@ -1134,7 +1138,7 @@ def render_ddrm_experiment_tab(
                     st.session_state["exp_sigma_y"] = sigma_y
                 with c4:
                     zero_thr = st.number_input(
-                        r"Ngưỡng $\text{ZERO}$ (cắt SV nhỏ về 0; chuẩn = 0.03):",
+                        r"Ngưỡng $\text{ZERO}$ (cắt SV nhỏ)",
                         min_value=0.0,
                         max_value=0.2,
                         value=float(st.session_state.get("exp_zero_thr", 0.03)),
@@ -1143,10 +1147,10 @@ def render_ddrm_experiment_tab(
                         key="exp_aniso_zero_ui",
                     )
                 boundary = st.radio(
-                    "Quy ước biên (cách đệm rìa ảnh khi làm mờ):",
+                    "Biên (zero = chuẩn paper)",
                     ["zero", "reflect"],
                     horizontal=True,
-                    format_func=lambda b: "zero-pad (Paper · Bảng 7–8)" if b == "zero" else "reflect (*)",
+                    format_func=lambda b: "zero-pad (Bảng 7–8)" if b == "zero" else "reflect (*)",
                     key="exp_aniso_bnd_ui",
                 )
                 task_params = {
@@ -1162,7 +1166,7 @@ def render_ddrm_experiment_tab(
                 c1, c2 = st.columns(2)
                 with c1:
                     k_size = st.selectbox(
-                        "Kích thước kernel (tăng → vùng mờ rộng hơn):",
+                        "Kernel (tăng → vùng mờ rộng hơn)",
                         [3, 5, 7, 9, 11],
                         index=1,
                         format_func=lambda k: f"{k}×{k}",
@@ -1170,7 +1174,7 @@ def render_ddrm_experiment_tab(
                     )
                 with c2:
                     sigma_k = st.number_input(
-                        r"Độ rộng Gaussian $\sigma$ (tăng → ảnh mờ mịn hơn):",
+                        r"Độ rộng $\sigma$ (tăng → mờ mịn hơn)",
                         min_value=0.3,
                         max_value=30.0,
                         value=float(st.session_state.get("exp_gauss_sigma", 10.0)),
@@ -1178,7 +1182,7 @@ def render_ddrm_experiment_tab(
                         key="exp_gauss_sig_ui",
                     )
                 sigma_y = st.number_input(
-                    r"Độ nhiễu đo $\sigma_y$ (0 = sạch; tăng → nhiều nhiễu hơn):",
+                    r"Nhiễu $\sigma_y$ (tăng → nhiễu hơn)",
                     min_value=0.0,
                     max_value=1.0,
                     value=float(st.session_state.get("exp_sigma_y", 0.0)),
@@ -1201,14 +1205,14 @@ def render_ddrm_experiment_tab(
                 if cur_mode not in mask_modes:
                     cur_mode = "random_50"
                 mask_mode = st.selectbox(
-                    "Loại mặt nạ che (vùng pixel mất cần vẽ lại):",
+                    "Mặt nạ che (vùng pixel cần vá)",
                     mask_modes,
                     index=mask_modes.index(cur_mode),
                     format_func=lambda m: {
-                        "random_50": "Mất ngẫu nhiên 50% (Paper · Hình 3, 8)",
-                        "lorem": "Mặt nạ chữ Lorem (Paper · Hình 1)",
-                        "lolcat": "Mặt nạ chữ Lolcat (Paper · Hình 3)",
-                        "random_custom": "Mất ngẫu nhiên tỷ lệ tùy chỉnh (*)",
+                        "random_50": "Mất ngẫu nhiên 50% (Hình 3, 8)",
+                        "lorem": "Mặt nạ chữ Lorem (Hình 1)",
+                        "lolcat": "Mặt nạ chữ Lolcat (Hình 3)",
+                        "random_custom": "Tỷ lệ mất tùy chỉnh (*)",
                         "rect": "Hộp chữ nhật (*)",
                         "custom_draw": "Tự vẽ / tải mặt nạ (*)",
                     }[m],
@@ -1219,7 +1223,7 @@ def render_ddrm_experiment_tab(
                 c1, c2 = st.columns(2)
                 with c1:
                     mask_seed = st.number_input(
-                        "Seed mặt nạ (đổi → vị trí che khác):",
+                        "Seed mặt nạ (đổi → vị trí khác)",
                         min_value=0,
                         max_value=999999,
                         value=1234,
@@ -1228,7 +1232,7 @@ def render_ddrm_experiment_tab(
                     )
                 with c2:
                     sigma_y = st.number_input(
-                        r"Độ nhiễu đo $\sigma_y$ (0 = sạch; tăng → vùng giữ bị nhiễu):",
+                        r"Nhiễu $\sigma_y$ (0 = sạch)",
                         min_value=0.0,
                         max_value=0.5,
                         value=float(st.session_state.get("exp_sigma_y", 0.0)),
@@ -1242,7 +1246,7 @@ def render_ddrm_experiment_tab(
                 rect_x, rect_y, rect_w, rect_h = image_size // 4, image_size // 4, image_size // 2, image_size // 2
                 if mask_mode == "random_custom":
                     missing_ratio = st.slider(
-                        "Tỷ lệ pixel bị mất (tăng → che nhiều hơn, khó tái tạo hơn):",
+                        "Tỷ lệ mất (tăng → khó vá hơn)",
                         0.05,
                         0.90,
                         0.70,
@@ -1251,13 +1255,13 @@ def render_ddrm_experiment_tab(
                     )
                 elif mask_mode == "rect":
                     rc1, rc2, rc3, rc4 = st.columns(4)
-                    rect_x = rc1.number_input("$x_0$ (trái):", 0, image_size - 2, image_size // 4, key="exp_rect_x")
-                    rect_y = rc2.number_input("$y_0$ (trên):", 0, image_size - 2, image_size // 4, key="exp_rect_y")
-                    rect_w = rc3.number_input("Rộng $w$:", 2, image_size, image_size // 2, key="exp_rect_w")
-                    rect_h = rc4.number_input("Cao $h$:", 2, image_size, image_size // 2, key="exp_rect_h")
+                    rect_x = rc1.number_input("$x_0$", 0, image_size - 2, image_size // 4, key="exp_rect_x")
+                    rect_y = rc2.number_input("$y_0$", 0, image_size - 2, image_size // 4, key="exp_rect_y")
+                    rect_w = rc3.number_input("Rộng $w$", 2, image_size, image_size // 2, key="exp_rect_w")
+                    rect_h = rc4.number_input("Cao $h$", 2, image_size, image_size // 2, key="exp_rect_h")
 
                 baseline_interp = st.checkbox(
-                    "Đối chứng vá nội suy (*) (bật → nội suy vùng mất thay vì để đen)",
+                    "Đối chứng vá nội suy (*) (tắt → giữ vùng che đen)",
                     value=True,
                     key="exp_inp_base_interp",
                 )
@@ -1277,17 +1281,18 @@ def render_ddrm_experiment_tab(
                 c1, c2 = st.columns(2)
                 with c1:
                     num_seeds = st.slider(
-                        "Số phương án màu (tăng → chạy nhiều seed trên cùng ảnh xám):",
+                        "Số phương án màu (chạy nhiều seed)",
                         min_value=1,
                         max_value=6,
                         value=int(st.session_state.get("exp_color_seeds", 4)),
                         step=1,
                         key="exp_color_seeds_ui",
+                        help="Chạy nhiều seed trên cùng 1 ảnh xám để xem các cách tô màu khác nhau.",
                     )
                     st.session_state["exp_color_seeds"] = num_seeds
                 with c2:
                     sigma_y = st.number_input(
-                        r"Độ nhiễu đo $\sigma_y$ (0 = ảnh xám sạch):",
+                        r"Nhiễu $\sigma_y$ (0 = sạch)",
                         min_value=0.0,
                         max_value=0.5,
                         value=float(st.session_state.get("exp_sigma_y", 0.0)),
@@ -1301,22 +1306,24 @@ def render_ddrm_experiment_tab(
             elif task_id == "deno":
                 cur_sy = float(st.session_state.get("exp_sigma_y", 0.75))
                 sigma_y = st.number_input(
-                    r"Độ nhiễu Gaussian $\sigma_y$ trên miền $[0, 1]$ (tăng → ảnh nhiễu mạnh hơn; Hình 15 = 0.75):",
+                    r"Nhiễu $\sigma_y$ trên $[0, 1]$ (tăng → nhiễu mạnh hơn)",
                     min_value=0.01,
                     max_value=1.50,
                     value=cur_sy if cur_sy > 0 else 0.75,
                     step=0.05,
                     format="%.3f",
                     key="exp_sigma_y_ui_deno",
+                    help="Độ lệch chuẩn nhiễu cộng trên miền ảnh [0, 1]. Hình 15 dùng 0.75.",
                 )
                 st.session_state["exp_sigma_y"] = sigma_y
+                st.caption(rf"Miền cường độ: $[0, 1] \leftrightarrow [-1, 1]$ ($\sigma_0 = 2\sigma_y = {2.0 * sigma_y:.2f}$).")
                 task_params = {"sigma_y": float(sigma_y)}
 
             elif task_id == "cs":
                 c1, c2 = st.columns(2)
                 with c1:
                     keep_pct = st.slider(
-                        "Tỷ lệ hệ số giữ lại % (giảm → nén mạnh & khó khôi phục hơn):",
+                        "Hệ số giữ % (giảm → nén mạnh hơn)",
                         min_value=5,
                         max_value=75,
                         value=int(round(float(st.session_state.get("exp_cs_keep_ratio", 0.50)) * 100)),
@@ -1327,7 +1334,7 @@ def render_ddrm_experiment_tab(
                     st.session_state["exp_cs_keep_ratio"] = keep_ratio
                 with c2:
                     perm_seed = st.number_input(
-                        "Seed hoán vị (đổi → tập hệ số giữ khác):",
+                        "Seed nén (đổi → mẫu đo khác)",
                         min_value=0,
                         max_value=999999,
                         value=1234,
@@ -1335,7 +1342,7 @@ def render_ddrm_experiment_tab(
                         key="exp_cs_perm_seed",
                     )
                 sigma_y = st.number_input(
-                    r"Độ nhiễu đo $\sigma_y$ (0 = đo nén không nhiễu):",
+                    r"Nhiễu $\sigma_y$ (0 = sạch)",
                     min_value=0.0,
                     max_value=0.5,
                     value=float(st.session_state.get("exp_sigma_y", 0.0)),
@@ -1346,160 +1353,166 @@ def render_ddrm_experiment_tab(
                 st.session_state["exp_sigma_y"] = sigma_y
                 task_params = {"keep_ratio": float(keep_ratio), "perm_seed": int(perm_seed), "sigma_y": float(sigma_y)}
 
-            # Crisp 1-line active provenance + LaTeX noise scale summary
+            # Populate ONE clean provenance line right below task selector
             t_src_label, t_src_kind, t_src_note = get_task_provenance(task_id, task_params)
-            sy_val = float(task_params.get("sigma_y", 0.0))
-            st.markdown(
-                f"{_badge_html(t_src_label, t_src_kind)}",
-                unsafe_allow_html=True,
-            )
-            st.caption(rf"{t_src_note} · Miền đo: $\sigma_y = {sy_val:.3f}$ trên $[0, 1]$ $\leftrightarrow$ $\sigma_0 = 2\sigma_y = {2.0 * sy_val:.3f}$ trên $[-1, 1]$.")
+            with provenance_slot:
+                pb1, pb2 = st.columns([0.95, 2.05], vertical_alignment="center")
+                with pb1:
+                    st.markdown(_badge_html(t_src_label, t_src_kind), unsafe_allow_html=True)
+                with pb2:
+                    st.caption(t_src_note)
 
-    # ── CARD ②: INPUT IMAGES, SEEDS & LIVE x -> y PREVIEW ────────────────────
+    # ── CARD ②: VISUAL-FIRST INPUT IMAGES & LIVE x -> y PREVIEW ──────────────
     with col_right:
         with st.container(border=True):
-            st.markdown("#### ② Ảnh đầu vào & phép đo $y$")
-            source_options = ["🖼️ Ảnh mẫu (Test/)", "📁 Tải ảnh lên"]
+            st.markdown("#### ② Ảnh mẫu & Xem trước")
+            source_options = ["🖼️ Ảnh mẫu", "📁 Tải lên"]
             if os.path.isdir(degraded_base_dir):
-                source_options.insert(1, "📦 Ảnh hư tổn sẵn")
+                source_options.insert(1, "📦 Ảnh lỗi sẵn")
 
             input_source = st.radio(
-                "Nguồn ảnh:",
+                "Nguồn ảnh",
                 source_options,
                 horizontal=True,
                 key="exp_input_source_radio",
+                label_visibility="collapsed",
             )
 
-            selected_images: List[Tuple[str, Image.Image]] = []
-            default_sim_idx = 1 if "hư tổn sẵn" in input_source else 0
+            picker_slot = st.container()
+            preview_box = st.container()
 
-            if "hư tổn sẵn" in input_source and os.path.isdir(degraded_base_dir):
-                subfolders = sorted([f for f in os.listdir(degraded_base_dir) if os.path.isdir(os.path.join(degraded_base_dir, f))])
-                sf1, sf2 = st.columns(2)
-                sel_folder = sf1.selectbox("Thư mục lỗi:", subfolders, index=0, key="exp_deg_folder_sel")
-                folder_path = os.path.join(degraded_base_dir, sel_folder)
-                deg_files = sorted([f for f in os.listdir(folder_path) if f.lower().endswith((".png", ".jpg", ".jpeg"))])
-                sel_deg_file = sf2.selectbox("Ảnh:", deg_files, index=0, key="exp_deg_file_sel")
-                pil_in = Image.open(os.path.join(folder_path, sel_deg_file)).convert("RGB").resize((image_size, image_size), Image.BICUBIC)
-                selected_images = [(f"{sel_folder}/{sel_deg_file}", pil_in)]
-
-            elif "Test/" in input_source and os.path.isdir(test_dir):
-                valid_exts = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
-                all_imgs = sorted([f for f in os.listdir(test_dir) if f.lower().endswith(valid_exts)])
-                pool = all_imgs[:100]
-                eval_scope = st.radio(
-                    "Phạm vi (1 ảnh = thử nhanh; Tập con = chấm TB nhiều ảnh):",
-                    ["1 ảnh", "Tập con nhiều ảnh"],
+            default_sim_idx = 1 if "lỗi sẵn" in input_source else 0
+            with st.expander("⚙️ Nâng cao: Nhiều ảnh · Chế độ · Seed", expanded=False):
+                eval_scope = "1 ảnh"
+                if "Ảnh mẫu" in input_source and os.path.isdir(test_dir):
+                    eval_scope = st.radio(
+                        "Phạm vi (nhiều ảnh → tính trung bình)",
+                        ["1 ảnh", "Tập con nhiều ảnh"],
+                        horizontal=True,
+                        key="exp_eval_scope_radio",
+                    )
+                sim_choice = st.radio(
+                    "Chế độ đo (Mô phỏng → có PSNR/SSIM)",
+                    ["Mô phỏng chuẩn", "Khôi phục trực tiếp"],
+                    index=default_sim_idx,
                     horizontal=True,
-                    key="exp_eval_scope_radio",
+                    key=f"exp_sim_mode_{input_source}",
+                    help="Mô phỏng: tự tạo 1 phép đo y chung để chấm PSNR/SSIM. Trực tiếp: dùng ảnh đã hư tổn sẵn.",
                 )
-                if "Tập con" in eval_scope:
-                    sc1, sc2 = st.columns(2)
-                    n_sub = sc1.slider("Số ảnh tập con:", 2, min(10, len(pool)), 3, key="exp_subset_count")
-                    start_idx = sc2.number_input("Từ vị trí:", 0, max(0, len(pool) - n_sub), 0, step=1, key="exp_subset_start")
-                    chosen_files = pool[int(start_idx) : int(start_idx) + int(n_sub)]
-                    st.caption(f"Tập con ({len(chosen_files)} ảnh): `{', '.join(chosen_files)}`")
-                    for fname in chosen_files:
-                        p_img = Image.open(os.path.join(test_dir, fname)).convert("RGB").resize((image_size, image_size), Image.BICUBIC)
-                        selected_images.append((fname, p_img))
-                else:
-                    cs1, cs2 = st.columns([2.6, 1.3])
-                    with cs2:
-                        st.write("")
-                        st.write("")
-                        if st.button("🎲 Đổi ảnh", width="stretch", key="exp_rand_img_btn"):
-                            st.session_state["exp_single_img_sel"] = str(np.random.choice(pool))
-                    with cs1:
-                        sel_file = st.selectbox("Ảnh mẫu khuôn mặt:", pool, index=0, key="exp_single_img_sel")
-                    p_img = Image.open(os.path.join(test_dir, sel_file)).convert("RGB").resize((image_size, image_size), Image.BICUBIC)
-                    selected_images = [(sel_file, p_img)]
-            else:
-                uploaded_files = st.file_uploader(
-                    "Tải 1 hoặc nhiều ảnh:",
-                    type=["png", "jpg", "jpeg", "webp", "bmp"],
-                    accept_multiple_files=True,
-                    key="exp_file_uploader",
+                s1, s2 = st.columns(2)
+                meas_seed = s1.number_input(
+                    "Seed đo (đổi → nhiễu khác)",
+                    min_value=0,
+                    max_value=999999,
+                    value=1234,
+                    step=1,
+                    key="exp_meas_seed",
                 )
-                if uploaded_files:
-                    for uf in uploaded_files[:10]:
-                        p_img = Image.open(uf).convert("RGB").resize((image_size, image_size), Image.BICUBIC)
-                        selected_images.append((uf.name, p_img))
-
-            sim_choice = st.radio(
-                "Chế độ phép đo (Mô phỏng = tự tạo $y$ để đo PSNR/SSIM; Trực tiếp = ảnh đã hư tổn):",
-                ["Mô phỏng chuẩn (1 phép đo y chung)", "Khôi phục trực tiếp"],
-                index=default_sim_idx,
-                horizontal=True,
-                key=f"exp_sim_mode_{input_source}",
-            )
+                sampler_seed = s2.number_input(
+                    "Seed chạy (đổi → kết quả khác)",
+                    min_value=0,
+                    max_value=999999,
+                    value=1234,
+                    step=1,
+                    key="exp_sampler_seed",
+                )
             is_simulate = "Mô phỏng" in sim_choice
 
-            s1, s2 = st.columns(2)
-            meas_seed = s1.number_input(
-                "Seed phép đo $y$ (đổi → nhiễu $z$ khác):",
-                min_value=0,
-                max_value=999999,
-                value=1234,
-                step=1,
-                key="exp_meas_seed",
-            )
-            sampler_seed = s2.number_input(
-                "Seed thuật toán (đổi → ảnh phục hồi khác):",
-                min_value=0,
-                max_value=999999,
-                value=1234,
-                step=1,
-                key="exp_sampler_seed",
-            )
+            selected_images: List[Tuple[str, Image.Image]] = []
+            with picker_slot:
+                if "lỗi sẵn" in input_source and os.path.isdir(degraded_base_dir):
+                    subfolders = sorted([f for f in os.listdir(degraded_base_dir) if os.path.isdir(os.path.join(degraded_base_dir, f))])
+                    sf1, sf2 = st.columns(2)
+                    sel_folder = sf1.selectbox("Thư mục lỗi", subfolders, index=0, key="exp_deg_folder_sel")
+                    folder_path = os.path.join(degraded_base_dir, sel_folder)
+                    deg_files = sorted([f for f in os.listdir(folder_path) if f.lower().endswith((".png", ".jpg", ".jpeg"))])
+                    sel_deg_file = sf2.selectbox("Ảnh", deg_files, index=0, key="exp_deg_file_sel")
+                    pil_in = Image.open(os.path.join(folder_path, sel_deg_file)).convert("RGB").resize((image_size, image_size), Image.BICUBIC)
+                    selected_images = [(f"{sel_folder}/{sel_deg_file}", pil_in)]
+
+                elif "Ảnh mẫu" in input_source and os.path.isdir(test_dir):
+                    valid_exts = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
+                    all_imgs = sorted([f for f in os.listdir(test_dir) if f.lower().endswith(valid_exts)])
+                    pool = all_imgs[:100]
+                    if "Tập con" in eval_scope:
+                        sc1, sc2 = st.columns(2)
+                        n_sub = sc1.slider("Số ảnh tập con", 2, min(10, len(pool)), 3, key="exp_subset_count")
+                        start_idx = sc2.number_input("Từ vị trí", 0, max(0, len(pool) - n_sub), 0, step=1, key="exp_subset_start")
+                        chosen_files = pool[int(start_idx) : int(start_idx) + int(n_sub)]
+                        st.caption(f"Tập con ({len(chosen_files)} ảnh): `{', '.join(chosen_files)}`")
+                        for fname in chosen_files:
+                            p_img = Image.open(os.path.join(test_dir, fname)).convert("RGB").resize((image_size, image_size), Image.BICUBIC)
+                            selected_images.append((fname, p_img))
+                    else:
+                        cs1, cs2 = st.columns([2.8, 1.1], vertical_alignment="bottom")
+                        with cs1:
+                            sel_file = st.selectbox("Ảnh khuôn mặt (Test/)", pool, index=0, key="exp_single_img_sel")
+                        with cs2:
+                            if st.button("🎲 Đổi", width="stretch", key="exp_rand_img_btn"):
+                                st.session_state["exp_single_img_sel"] = str(np.random.choice(pool))
+                                st.rerun()
+                        p_img = Image.open(os.path.join(test_dir, sel_file)).convert("RGB").resize((image_size, image_size), Image.BICUBIC)
+                        selected_images = [(sel_file, p_img)]
+                else:
+                    uploaded_files = st.file_uploader(
+                        "Tải 1 hoặc nhiều ảnh",
+                        type=["png", "jpg", "jpeg", "webp", "bmp"],
+                        accept_multiple_files=True,
+                        key="exp_file_uploader",
+                    )
+                    if uploaded_files:
+                        for uf in uploaded_files[:10]:
+                            p_img = Image.open(uf).convert("RGB").resize((image_size, image_size), Image.BICUBIC)
+                            selected_images.append((uf.name, p_img))
 
             # Custom mask painter when Inpainting -> custom_draw
             if selected_images and task_id == "inpainting" and task_params.get("mask_mode") == "custom_draw":
-                primary_name, primary_pil = selected_images[0]
-                st.markdown("**🖌️ Vẽ vùng che trực tiếp lên ảnh (*):**")
-                mask_state_key = f"exp_drawn_mask_{image_size}"
-                if mask_state_key not in st.session_state:
-                    init_m = np.ones((image_size, image_size), dtype=np.uint8)
-                    q = image_size // 4
-                    init_m[q : 3 * q, q : 3 * q] = 0
-                    st.session_state[mask_state_key] = init_m
+                with preview_box:
+                    primary_name, primary_pil = selected_images[0]
+                    st.markdown("**🖌️ Vẽ vùng cần vá (*)**")
+                    mask_state_key = f"exp_drawn_mask_{image_size}"
+                    if mask_state_key not in st.session_state:
+                        init_m = np.ones((image_size, image_size), dtype=np.uint8)
+                        q = image_size // 4
+                        init_m[q : 3 * q, q : 3 * q] = 0
+                        st.session_state[mask_state_key] = init_m
 
-                painter = _get_mask_painter()
-                if painter is not None:
-                    res_draw = painter(
-                        data={
-                            "img_b64": _pil_b64(primary_pil),
-                            "grid_n": image_size,
-                            "display_size": 216,
-                            "init_mask": st.session_state[mask_state_key].reshape(-1).tolist(),
-                        },
-                        key=f"mask_painter_{image_size}_{primary_name}",
-                        on_drawn_mask_change=lambda: None,
-                    )
-                    drawn_val = getattr(res_draw, "drawn_mask", None) if res_draw is not None else None
-                    if isinstance(drawn_val, dict) and "flat" in drawn_val:
-                        if st.session_state.get("mask_painter_ts") != drawn_val.get("ts"):
-                            st.session_state["mask_painter_ts"] = drawn_val.get("ts")
-                            st.session_state[mask_state_key] = np.array(drawn_val["flat"], dtype=np.uint8).reshape(image_size, image_size)
-                            st.rerun()
+                    painter = _get_mask_painter()
+                    if painter is not None:
+                        res_draw = painter(
+                            data={
+                                "img_b64": _pil_b64(primary_pil),
+                                "grid_n": image_size,
+                                "display_size": 208,
+                                "init_mask": st.session_state[mask_state_key].reshape(-1).tolist(),
+                            },
+                            key=f"mask_painter_{image_size}_{primary_name}",
+                            on_drawn_mask_change=lambda: None,
+                        )
+                        drawn_val = getattr(res_draw, "drawn_mask", None) if res_draw is not None else None
+                        if isinstance(drawn_val, dict) and "flat" in drawn_val:
+                            if st.session_state.get("mask_painter_ts") != drawn_val.get("ts"):
+                                st.session_state["mask_painter_ts"] = drawn_val.get("ts")
+                                st.session_state[mask_state_key] = np.array(drawn_val["flat"], dtype=np.uint8).reshape(image_size, image_size)
+                                st.rerun()
 
-                up_mask = st.file_uploader("Hoặc tải file mặt nạ (PNG/NPY):", type=["png", "npy"], key="exp_custom_mask_upload")
-                if up_mask is not None:
-                    if up_mask.name.endswith(".npy"):
-                        arr_u = np.load(up_mask)
-                        arr_u = arr_u[:, :, 0] if arr_u.ndim == 3 else arr_u
-                        arr_u = (arr_u > 0).astype(np.uint8)
-                    else:
-                        im_u = Image.open(up_mask).convert("L").resize((image_size, image_size), Image.NEAREST)
-                        arr_u = (np.array(im_u) > 127).astype(np.uint8)
-                    st.session_state[mask_state_key] = arr_u
-                custom_mask_np = st.session_state[mask_state_key]
-            preview_box = st.container()
+                    up_mask = st.file_uploader("Hoặc tải mặt nạ (PNG/NPY)", type=["png", "npy"], key="exp_custom_mask_upload")
+                    if up_mask is not None:
+                        if up_mask.name.endswith(".npy"):
+                            arr_u = np.load(up_mask)
+                            arr_u = arr_u[:, :, 0] if arr_u.ndim == 3 else arr_u
+                            arr_u = (arr_u > 0).astype(np.uint8)
+                        else:
+                            im_u = Image.open(up_mask).convert("L").resize((image_size, image_size), Image.NEAREST)
+                            arr_u = (np.array(im_u) > 127).astype(np.uint8)
+                        st.session_state[mask_state_key] = arr_u
+                    custom_mask_np = st.session_state[mask_state_key]
 
     if not selected_images:
         st.warning("⚠️ Vui lòng chọn hoặc tải lên ít nhất một ảnh.")
         return
 
-    # Build live shared measurement for primary image (used both in thumbnail preview & H visualizer tab)
+    # Build live shared measurement for primary image
     primary_name, primary_pil = selected_images[0]
     primary_tensor_01 = transforms.ToTensor()(primary_pil).unsqueeze(0).to(device)
     inferred_mask = _infer_inp_mask_from_degraded(primary_tensor_01) if (task_id == "inpainting" and not is_simulate and custom_mask_np is None) else None
@@ -1517,29 +1530,29 @@ def render_ddrm_experiment_tab(
         simulate=is_simulate,
     )
 
-    # Show crisp x -> y live thumbnail preview neatly INSIDE Card ②
+    # Render live x -> y preview cleanly INSIDE Card ② (above the advanced expander!)
     if not (task_id == "inpainting" and task_params.get("mask_mode") == "custom_draw"):
         with preview_box:
             pv1, pv2 = st.columns(2)
             with pv1:
-                st.image(primary_pil.resize((148, 148), Image.NEAREST), caption=f"Ảnh gốc $x$ (`{primary_name}`)", width=148)
+                st.image(primary_pil.resize((156, 156), Image.NEAREST), caption=r"Ảnh gốc $x$", width=156)
             with pv2:
                 st.image(
-                    tensor01_to_pil(preview_meas.display_degraded_01).resize((148, 148), Image.NEAREST),
-                    caption="Phép đo $y$ dùng chung",
-                    width=148,
+                    tensor01_to_pil(preview_meas.display_degraded_01).resize((156, 156), Image.NEAREST),
+                    caption=r"Phép đo $y = Hx + z$",
+                    width=156,
                 )
 
     # ── STEP 3: METHOD COMPATIBILITY CARD + HYPERPARAMETERS + RUN BUTTON ─────
     with st.container(border=True):
-        st.markdown("#### ③ Chọn phương pháp so sánh & Chạy thực nghiệm")
+        st.markdown("#### ③ Chọn phương pháp & Chạy")
 
-        with st.expander("⚙️ Siêu tham số thuật toán (mặc định theo paper — mở khi cần chỉnh)", expanded=False):
+        with st.expander("⚙️ Chỉnh siêu tham số thuật toán (mặc định theo paper)", expanded=False):
             hp1, hp2, hp3, hp4 = st.columns(4)
             with hp1:
                 st.markdown("**DDRM / DDRM-CC**")
                 ddrm_steps = st.selectbox(
-                    "Số bước (tăng → sát hơn nhưng chậm hơn):",
+                    "Số bước (tăng → sát hơn, chậm hơn)",
                     [20, 100, 10, 50],
                     index=[20, 100, 10, 50].index(int(st.session_state.get("exp_ddrm_steps", 20))) if int(st.session_state.get("exp_ddrm_steps", 20)) in [20, 100, 10, 50] else 0,
                     format_func=lambda s: {20: "20 bước (Paper)", 100: "100 bước (Bảng 5–6)", 10: "10 bước (*)", 50: "50 bước (*)"}[s],
@@ -1547,94 +1560,96 @@ def render_ddrm_experiment_tab(
                 )
                 st.session_state["exp_ddrm_steps"] = ddrm_steps
                 ddrm_eta = st.number_input(
-                    r"$\eta$ (độ ngẫu nhiên; $0$ = tất định, tăng → nét hơn; chuẩn $0.85$):",
+                    r"$\eta$ (tăng → ngẫu nhiên & nét hơn)",
                     0.0,
                     1.0,
                     0.85,
                     0.05,
                     key="exp_ddrm_eta_ui",
+                    help="0 = tất định; chuẩn paper = 0.85.",
                 )
                 ddrm_etaB = st.number_input(
-                    r"$\eta_b$ (mức tin phép đo $y$; tăng → sát $y$ hơn; chuẩn $1.0$):",
+                    r"$\eta_b$ (tăng → bám sát $y$ hơn)",
                     0.0,
                     1.0,
                     1.0,
                     0.05,
                     key="exp_ddrm_etaB_ui",
+                    help="Mức tin cậy phép đo y; chuẩn paper = 1.0.",
                 )
                 compare_ddrm_alt = st.selectbox(
-                    "Chạy thêm mốc so bước DDRM:",
-                    ["Không", "Thêm DDRM-100 (so 20/100 · Bảng 5–6)", "Thêm DDRM-10 (so 10/20 · (*))"],
+                    "So thêm mốc bước",
+                    ["Không", "Thêm DDRM-100 (Bảng 5–6)", "Thêm DDRM-10 (*)"],
                     index=0,
                     key="exp_ddrm_alt_steps",
                 )
             with hp2:
-                st.markdown("**RED-SD (Phụ lục F)**")
+                st.markdown("**RED-SD**")
                 default_red = int(st.session_state.get("exp_red_steps", 100 if task_id.startswith("sr") else 500))
                 if default_red not in (20, 100, 500):
                     default_red = 100 if task_id.startswith("sr") else 500
                 red_steps = st.selectbox(
-                    "Số vòng lặp (tăng → khử mờ tốt hơn, chạy lâu hơn):",
+                    "Số vòng (tăng → nét hơn, lâu hơn)",
                     [20, 100, 500],
                     index=[20, 100, 500].index(default_red),
-                    format_func=lambda s: f"{s} vòng" + (" (Paper SR)" if s == 100 else (" (Paper mờ)" if s == 500 else " (Bảng 4 / nhanh)")),
+                    format_func=lambda s: f"{s} vòng" + (" (Paper SR)" if s == 100 else (" (Paper mờ)" if s == 500 else " (Nhanh)")),
                     key=f"exp_red_steps_ui_{task_id}",
                 )
                 red_lam = st.number_input(
-                    r"$\lambda$ (độ làm mượt bởi denoiser; tăng → mịn hơn; chuẩn $500$):",
+                    r"$\lambda$ (tăng → ảnh mịn hơn)",
                     min_value=1.0,
                     max_value=5000.0,
                     value=500.0,
                     step=50.0,
                     key="exp_red_lam_ui",
+                    help="Hệ số chính quy hóa denoiser (chuẩn paper = 500). Lặp trên kênh sáng Y, giữ nguyên Cb/Cr.",
                 )
-                st.caption(
-                    r"Dùng bước cuối $t=0$ ($\sigma \approx 0.005$): "
-                    r"$\hat{x}_0 = (\sqrt{\bar{\alpha}_0}\,x - \sqrt{1-\bar{\alpha}_0}\,\varepsilon_\theta)/\sqrt{\bar{\alpha}_0}$; "
-                    r"lặp trên kênh sáng $Y$, giữ nguyên $Cb, Cr$."
-                )
+                st.caption(r"Dùng denoiser $t=0$ trên kênh $Y$, giữ $Cb, Cr$.")
             with hp3:
-                st.markdown("**SNIPS (Phụ lục F)**")
+                st.markdown("**SNIPS**")
                 snips_steps = st.selectbox(
-                    "Số mốc nhiễu (paper 1000 chậm; giảm để thử nhanh):",
+                    "Số mốc (giảm → chạy thử nhanh)",
                     [1000, 200, 100],
                     index=0,
                     format_func=lambda s: "1000 mốc (Paper)" if s == 1000 else f"{s} mốc (* nhanh)",
                     key="exp_snips_steps_ui",
                 )
                 snips_tau = st.number_input(
-                    r"$\tau$ (số bước lặp trong mỗi mốc; tăng → chậm $\times\tau$; chuẩn $1$):",
+                    r"$\tau$ (tăng → lặp kỹ & chậm hơn)",
                     min_value=1,
                     max_value=5,
                     value=1,
                     step=1,
                     key="exp_snips_tau_ui",
+                    help="Số bước Langevin mỗi mốc nhiễu (chuẩn paper = 1).",
                 )
                 snips_c = st.number_input(
-                    r"$c$ (cỡ bước Langevin; tăng → hội tụ nhanh hơn; chuẩn $0.67$):",
+                    r"$c$ (tăng → bước nhảy lớn hơn)",
                     min_value=0.05,
                     max_value=1.0,
                     value=0.67,
                     step=0.05,
                     key="exp_snips_c_ui",
+                    help="Cỡ bước Langevin (chuẩn paper = 0.67).",
                 )
             with hp4:
                 st.markdown("**DGP & ILVR (*)**")
                 dgp_steps = st.number_input(
-                    "Số bước DGP / NFEs (tăng → bám $y$ hơn, lâu hơn; chuẩn 1500):",
+                    "NFEs DGP (tăng → sát $y$ hơn)",
                     min_value=50,
                     max_value=3000,
                     value=1500,
                     step=50,
                     key="exp_dgp_steps_ui",
+                    help="Tổng số lần đánh giá mạng GAN (chuẩn bảng gốc = 1500).",
                 )
                 ilvr_steps = st.selectbox(
-                    "Số bước ILVR (*) (tăng → chi tiết mượt hơn):",
+                    "Bước ILVR (*) (tăng → mượt hơn)",
                     [20, 100],
                     index=0,
                     key="exp_ilvr_steps_ui",
+                    help="Phụ lục H: ILVR ≡ DDRM với η = η_b = 1, σ_y = 0.",
                 )
-                st.caption(r"Phụ lục H: ILVR $\equiv$ DDRM với $\eta = \eta_b = 1,\ \sigma_y = 0$. Phụ lục F chọn RED thay vì DPIR để dùng chung denoiser.")
 
         method_params = {
             "ddrm_steps": int(ddrm_steps),
@@ -1654,63 +1669,87 @@ def render_ddrm_experiment_tab(
         runnable_specs = [sp for sp in specs if sp.status == STATUS_RUNNABLE]
         blocked_specs = [sp for sp in specs if sp.status != STATUS_RUNNABLE]
 
-        # Clean compact header for runnable methods
-        hdr = st.columns([0.45, 2.0, 1.3, 1.25, 2.1, 1.6])
-        hdr[0].markdown("**Chọn**")
-        hdr[1].markdown("**Phương pháp**")
-        hdr[2].markdown("**Nguồn**")
-        hdr[3].markdown("**Trạng thái**")
-        hdr[4].markdown("**Ghi chú / Checkpoint**")
-        hdr[5].markdown("**Mốc Paper gốc**")
-
         selected_method_ids: List[str] = []
         spec_by_id: Dict[str, Any] = {sp.method_id: sp for sp in specs}
 
-        for sp in runnable_specs + blocked_specs:
-            row_cols = st.columns([0.45, 2.0, 1.3, 1.25, 2.1, 1.6])
-            can_run = sp.status == STATUS_RUNNABLE
-            chk_key = f"exp_chk_{task_id}_{sp.method_id}"
-            with row_cols[0]:
-                checked = st.checkbox(
-                    " ",
-                    value=sp.default_checked if can_run else False,
-                    disabled=not can_run,
-                    key=chk_key,
-                    label_visibility="collapsed",
-                )
-                if can_run and checked:
-                    selected_method_ids.append(sp.method_id)
-            with row_cols[1]:
-                name_color = "#0F172A" if can_run else "#64748B"
-                st.markdown(f'<span style="font-size:13.5px;font-weight:700;color:{name_color};">{sp.display_name}</span>', unsafe_allow_html=True)
-            with row_cols[2]:
-                st.markdown(_badge_html(sp.source_label, sp.source_kind), unsafe_allow_html=True)
-            with row_cols[3]:
-                st.markdown(_status_badge_html(sp.status), unsafe_allow_html=True)
-            with row_cols[4]:
-                st.markdown(f'<span style="font-size:12px;color:#475569;">{sp.status_reason}</span>', unsafe_allow_html=True)
-            with row_cols[5]:
-                if sp.paper_ref is not None:
-                    p_psnr = sp.paper_ref.get("psnr")
-                    p_ssim = sp.paper_ref.get("ssim")
-                    p_nfes = sp.paper_ref.get("nfes")
-                    ssim_txt = f" / {p_ssim:.2f}" if p_ssim is not None else ""
+        # Clean interactive checklist ONLY for runnable methods (zero dead checkboxes!)
+        if runnable_specs:
+            hdr = st.columns([0.55, 2.35, 1.4, 1.7])
+            hdr[0].markdown("**Chọn**")
+            hdr[1].markdown("**Phương pháp sẵn sàng**")
+            hdr[2].markdown("**Nguồn**")
+            hdr[3].markdown("**Mốc Paper**")
+
+            for sp in runnable_specs:
+                row_cols = st.columns([0.55, 2.35, 1.4, 1.7], vertical_alignment="center")
+                chk_key = f"exp_chk_{task_id}_{sp.method_id}"
+                with row_cols[0]:
+                    checked = st.checkbox(
+                        " ",
+                        value=sp.default_checked,
+                        key=chk_key,
+                        label_visibility="collapsed",
+                    )
+                    if checked:
+                        selected_method_ids.append(sp.method_id)
+                with row_cols[1]:
+                    extra_note = f' <span style="font-size:11.5px;color:#64748B;">· {sp.status_reason}</span>' if sp.status_reason not in ("Sẵn sàng", "0 NFEs") else ""
                     st.markdown(
-                        f'<span style="font-size:11.5px;color:#1E3A8A;font-weight:600;">'
-                        f'{sp.paper_ref_table}: {p_psnr:.2f} dB{ssim_txt} ({p_nfes})</span>',
+                        f'<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">'
+                        f'<span style="font-size:13.5px;font-weight:700;color:#0F172A;">{sp.display_name}</span>'
+                        f'{_status_badge_html(sp.status)}{extra_note}</div>',
                         unsafe_allow_html=True,
                     )
-                elif sp.source_kind == "paper_figure":
-                    st.markdown('<span style="font-size:11.5px;color:#047857;">Định tính</span>', unsafe_allow_html=True)
-                else:
-                    st.markdown('<span style="font-size:11.5px;color:#94A3B8;">—</span>', unsafe_allow_html=True)
+                with row_cols[2]:
+                    st.markdown(_badge_html(sp.source_label, sp.source_kind), unsafe_allow_html=True)
+                with row_cols[3]:
+                    if sp.paper_ref is not None:
+                        p_psnr = sp.paper_ref.get("psnr")
+                        p_ssim = sp.paper_ref.get("ssim")
+                        ssim_txt = f" / {p_ssim:.2f}" if p_ssim is not None else ""
+                        st.markdown(
+                            f'<span style="font-size:12px;color:#1E3A8A;font-weight:600;">'
+                            f'{sp.paper_ref_table}: {p_psnr:.2f} dB{ssim_txt}</span>',
+                            unsafe_allow_html=True,
+                        )
+                    elif sp.source_kind == "paper_figure":
+                        st.markdown('<span style="font-size:12px;color:#047857;">Định tính</span>', unsafe_allow_html=True)
+                    else:
+                        st.markdown('<span style="font-size:12px;color:#94A3B8;">—</span>', unsafe_allow_html=True)
+
+        # Compact muted summary for unavailable methods (exact status + reason, zero clutter)
+        if blocked_specs:
+            blocked_rows_html = ""
+            for sp in blocked_specs:
+                ref_part = ""
+                if sp.paper_ref is not None:
+                    p_psnr = sp.paper_ref.get("psnr")
+                    ref_part = f' <span style="color:#64748B;">({sp.paper_ref_table}: {p_psnr:.2f} dB)</span>'
+                blocked_rows_html += (
+                    f'<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:3px 0;font-size:12px;color:#475569;">'
+                    f'<span style="font-weight:700;color:#334155;min-width:155px;">{sp.display_name}</span>'
+                    f'{_status_badge_html(sp.status)}'
+                    f'<span>{sp.status_reason}{ref_part}</span>'
+                    f'</div>'
+                )
+            st.markdown(
+                f"""
+                <div style="background:#F8FAFC;border:1px dashed #CBD5E1;border-radius:10px;padding:8px 12px;margin-top:8px;">
+                    <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:#64748B;margin-bottom:4px;">
+                        Chưa chạy ngay được ({len(blocked_specs)})
+                    </div>
+                    {blocked_rows_html}
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
 
         if "snips" in selected_method_ids and int(snips_steps) >= 1000 and ctx.device == "cpu" and len(selected_images) > 1:
-            st.warning(f"⏱️ SNIPS 1000 mốc trên CPU cho {len(selected_images)} ảnh sẽ mất vài phút — có thể chuyển sang MPS/CUDA ở Sidebar hoặc giảm số mốc thử nhanh.")
+            st.warning(f"⏱️ SNIPS 1000 mốc trên CPU cho {len(selected_images)} ảnh sẽ chạy lâu — nên chọn MPS/CUDA ở Sidebar hoặc giảm số mốc thử nhanh.")
 
         st.write("")
         run_btn = st.button(
-            f"🚀 Chạy đánh giá {len(selected_method_ids)} phương pháp trên {len(selected_images)} ảnh",
+            f"🚀 Chạy đánh giá ({len(selected_method_ids)} phương pháp · {len(selected_images)} ảnh)",
             type="primary",
             width="stretch",
             disabled=len(selected_method_ids) == 0,
@@ -2005,7 +2044,7 @@ def render_ddrm_experiment_tab(
             st.exception(exc)
 
     # ── BOTTOM CLEAN 2-TAB WORKSPACE: RESULTS vs H ANALYZER ──────────────────
-    sub_res, sub_h = st.tabs(["📊 Kết quả & Xuất báo cáo", "🔬 Phân tích toán tử suy giảm H"])
+    sub_res, sub_h = st.tabs(["📊 Kết quả & Xuất báo cáo", "🔬 Phân tích toán tử H"])
 
     with sub_h:
         with st.container(border=True):
@@ -2013,24 +2052,21 @@ def render_ddrm_experiment_tab(
 
     with sub_res:
         if "ddrm_exp_run" not in st.session_state:
-            st.info(
-                "👆 Chọn tác vụ và phương pháp ở trên rồi bấm **🚀 Chạy đánh giá** để xem bảng PSNR/SSIM, ảnh so sánh và xuất báo cáo. "
-                "Muốn soi chi tiết cách toán tử $H$ tạo ảnh đo $y$, chuyển sang tab **🔬 Phân tích toán tử suy giảm H** ngay bên cạnh."
-            )
+            st.info("👆 Chọn tác vụ và phương pháp ở trên rồi bấm **🚀 Chạy đánh giá** để xem kết quả so sánh và xuất báo cáo.")
             return
 
         run_data = st.session_state["ddrm_exp_run"]
         st.markdown(
-            f'<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px;">'
+            f'<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:6px;">'
             f'<span style="font-size:15px;font-weight:800;color:#0F172A;">{run_data["task_name"]}</span>'
             f'{_badge_html(run_data["task_provenance"], run_data["task_provenance_kind"])}'
-            f'<span style="font-size:12px;color:#475569;">· Thực tế: {run_data["actual_condition"]}</span>'
+            f'<span style="font-size:12px;color:#475569;">· {run_data["actual_condition"]}</span>'
             f'</div>',
             unsafe_allow_html=True,
         )
 
         if run_data["task_provenance_kind"] == "paper_figure":
-            st.info("📌 Paper chỉ cung cấp **đối chiếu định tính (hình minh họa)** cho cấu hình này; PSNR/SSIM dưới đây do nhóm tự đo.")
+            st.caption("📌 Paper chỉ minh họa định tính cho cấu hình này; PSNR/SSIM dưới đây do nhóm tự đo.")
         if not run_data["is_simulate"]:
             st.caption("ℹ️ Chế độ khôi phục trực tiếp không có ảnh gốc sạch để tính PSNR/SSIM.")
 
