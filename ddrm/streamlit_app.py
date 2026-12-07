@@ -949,24 +949,36 @@ def main():
         page_title="AI Diffusion Studio • DDRM & DDIM",
         page_icon="✨",
         layout="wide",
-        initial_sidebar_state="expanded",
+        initial_sidebar_state="collapsed",
     )
 
-    # ── PHONG CÁCH GIAO DIỆN HIỆN ĐẠI, GỌN GÀNG, CAO CẤP ───────────────────
+    # ── PHONG CÁCH GIAO DIỆN GỌN, TẬP TRUNG KHUNG CHÍNH ──────────────────────
     st.markdown(
         """
         <style>
-        /* Nền và phông chữ chung */
         .stApp {
             background-color: #F8FAFC;
             color: #0F172A;
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
         }
         .block-container {
-            padding-top: 2.8rem !important;
-            padding-bottom: 2rem !important;
+            padding-top: 2.1rem !important;
+            padding-bottom: 1.2rem !important;
+            padding-left: 1.5rem !important;
+            padding-right: 1.5rem !important;
+            max-width: 100% !important;
         }
-
+        /* Giảm khoảng trắng thừa giữa các khối trên khung chính */
+        div[data-testid="stVerticalBlock"] > div {
+            gap: 0.45rem;
+        }
+        div[data-testid="stVerticalBlockBorderWrapper"] > div {
+            padding: 0.65rem 0.85rem !important;
+        }
+        .stCaption, [data-testid="stCaptionContainer"] {
+            line-height: 1.3 !important;
+            margin-top: -2px !important;
+        }
         /* Header gọn 1 dòng */
         .app-header {
             display: flex;
@@ -974,10 +986,10 @@ def main():
             align-items: center;
             background: #FFFFFF;
             border: 1px solid #E2E8F0;
-            border-radius: 12px;
-            padding: 10px 18px;
-            margin-bottom: 12px;
-            box-shadow: 0 1px 4px rgba(15, 23, 42, 0.03);
+            border-radius: 10px;
+            padding: 7px 14px;
+            margin-bottom: 8px;
+            box-shadow: 0 1px 3px rgba(15, 23, 42, 0.03);
         }
         .app-header-left {
             display: flex;
@@ -986,14 +998,14 @@ def main():
             flex-wrap: wrap;
         }
         .app-title {
-            font-size: 19px;
+            font-size: 17px;
             font-weight: 800;
             color: #0F172A;
             margin: 0;
             letter-spacing: -0.3px;
         }
         .app-subtitle {
-            font-size: 12.5px;
+            font-size: 12px;
             color: #64748B;
             margin: 0;
         }
@@ -1004,13 +1016,13 @@ def main():
             flex-shrink: 0;
         }
         .header-pill {
-            padding: 4px 11px;
+            padding: 3px 10px;
             border-radius: 999px;
-            font-size: 12px;
+            font-size: 11.5px;
             font-weight: 700;
             display: inline-flex;
             align-items: center;
-            gap: 5px;
+            gap: 4px;
             white-space: nowrap;
             flex-shrink: 0;
         }
@@ -1024,46 +1036,61 @@ def main():
             color: #475569;
             border: 1px solid #E2E8F0;
         }
-
-        /* Style cho Tabs Streamlit gọn, rõ */
+        /* Tabs gọn */
         div[data-baseweb="tab-list"] {
             gap: 6px;
             background: #F1F5F9;
-            padding: 4px;
-            border-radius: 10px;
-            margin-bottom: 12px;
+            padding: 3px;
+            border-radius: 9px;
+            margin-bottom: 8px;
         }
         div[data-baseweb="tab"] {
-            border-radius: 8px;
-            padding: 6px 16px;
+            border-radius: 7px;
+            padding: 5px 14px;
             font-weight: 600;
-            font-size: 13.5px;
+            font-size: 13px;
             color: #475569;
             border: none !important;
             background: transparent;
-            transition: all 0.15s ease;
         }
         div[data-baseweb="tab"][aria-selected="true"] {
             background: #FFFFFF !important;
             color: #4F46E5 !important;
-            box-shadow: 0 1px 4px rgba(0, 0, 0, 0.06);
+            box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
         }
-
-        /* Nút bấm chính (Primary Button) */
+        /* Nút tác vụ & nút phụ nhỏ gọn */
+        div.stButton > button[kind="secondary"] {
+            padding: 5px 8px;
+            min-height: 0 !important;
+            line-height: 1.25;
+            font-size: 12.2px;
+            font-weight: 600;
+            border-radius: 8px;
+            border-color: #CBD5E1;
+            background: #FFFFFF;
+            color: #1E293B;
+        }
+        div.stButton > button[kind="secondary"]:hover {
+            border-color: #6366F1;
+            color: #4338CA;
+            background: #EEF2FF;
+        }
+        /* Nút chính (Primary Button) */
         div.stButton > button[kind="primary"] {
             background: linear-gradient(135deg, #4F46E5 0%, #2563EB 100%);
             border: none;
             color: #FFFFFF;
-            padding: 10px 20px;
+            padding: 6px 12px;
+            min-height: 0 !important;
+            line-height: 1.25;
             font-weight: 700;
-            font-size: 14.5px;
-            border-radius: 10px;
-            box-shadow: 0 3px 10px rgba(37, 99, 235, 0.28);
-            transition: all 0.15s ease;
+            font-size: 13px;
+            border-radius: 8px;
+            box-shadow: 0 2px 8px rgba(37, 99, 235, 0.25);
         }
         div.stButton > button[kind="primary"]:hover {
             transform: translateY(-1px);
-            box-shadow: 0 5px 14px rgba(37, 99, 235, 0.36);
+            box-shadow: 0 4px 12px rgba(37, 99, 235, 0.34);
         }
         </style>
         """,
@@ -1139,6 +1166,7 @@ def main():
                 <span class="app-subtitle">Thực nghiệm DDRM &amp; So sánh DDIM / DDPM</span>
             </div>
             <div class="app-header-badges">
+                <span class="header-pill pill-model">📦 {os.path.basename(ckpt_path)}</span>
                 <span class="header-pill pill-model">📐 {config.data.image_size}×{config.data.image_size}</span>
                 <span class="header-pill pill-device">⚡ {device_choice.upper()}</span>
             </div>
@@ -1527,25 +1555,22 @@ def main():
             r"""
             ### 🧪 Quy trình nhanh trong Tab “Thực nghiệm DDRM”
 
-            1. **Chọn Preset nhanh** (Bảng 1–8, Hình 1/3/5/6/7/8/9/15 hoặc tự chọn 1 trong 9 tác vụ ở khung **①**).
-            2. **Chọn nguồn ảnh** ở khung **②**: tập **Test/ (3.000 ảnh FFHQ 64×64)**, **Thư mục ngoài** (vd. CelebA-HQ / CelebA có tùy chọn *cắt vuông tâm*), **Ảnh lỗi sẵn** hoặc **Tải lên**. Bật **Tập nhiều ảnh (2 → 3.000+)** + `batch_size` để chạy định lượng cỡ lớn.
-            3. **Tích chọn các phương pháp “Chạy được”** ở khung **③** (Baseline, `H†y`, RED-SD, SNIPS, DDRM, ILVR, MMSE 1 bước) rồi bấm **🚀 Chạy đánh giá**.
-            4. Xem bảng tổng hợp (**PSNR, SSIM chuẩn valid, KID × 10³, FID, NFEs, s/it**), biểu đồ đánh đổi (Altair), thanh trượt so sánh và tải CSV/JSON/PNG/ZIP ở **📊 Kết quả & Xuất báo cáo**; hoặc mở **🎛️ Ablation & Đa dạng (Bảng 3, 4 · Hình 9)** và **🔬 Phân tích toán tử H**.
-
-            **Quy ước nhãn nguồn thí nghiệm:**
-            - `Paper · Bảng …` / `Paper · Phụ lục D.5`: Cấu hình có mốc định lượng gốc (chỉ hiển thị khi khớp đúng bảng, toán tử, mức nhiễu và phương pháp; mốc ImageNet 256×256 chỉ mang tính tham chiếu xu hướng).
-            - `Paper · Hình …` / `Paper · Định lý 3.2` / `Paper · Phụ lục H`: Thí nghiệm định tính hoặc lý thuyết trong paper; số đo do nhóm tự thực nghiệm trên khuôn mặt 64×64.
-            - `(*) Mở rộng của nhóm`: Tác vụ, mặt nạ, siêu tham số hoặc tổ hợp phương pháp nhóm tự mở rộng thêm.
+            1. **① Tác vụ suy biến $H$**: Toàn bộ 9 tác vụ hiện sẵn dạng lưới 3×3 kèm tóm tắt cấu hình; bấm trực tiếp vào 1 tác vụ và chỉnh tham số ngay bên dưới.
+            2. **② Bộ dữ liệu**: Chọn **FFHQ `Test/` (3.000 ảnh)** hoặc **CelebA (Thư mục ngoài)** để chạy trọn bộ 1 lượt; kiểm tra ảnh mẫu $x \to y$, `Batch`, `Số ảnh xem`, `Seed` ngay trên cùng khung.
+            3. **③ Phương pháp đối sánh**: Tích chọn các phương pháp áp dụng cho tác vụ (`Baseline`, `H†y`, `MMSE 1 bước`, `DDRM`, `RED-SD`, `SNIPS`), chỉnh các tham số chính ngay trên từng thẻ và bấm **🚀 Chạy đối sánh**.
+            4. **④ Kết quả**: Bảng **Hàng = Phương pháp · Cột = Metrics** (`PSNR`, `SSIM`, `KID × 10³`, `FID`, `NFEs`, `Thời gian`, `s/it`), 5 nút xuất file (CSV/JSON/PNG/ZIP), biểu đồ đánh đổi và lưới ảnh đại diện hiện trực tiếp ngay bên dưới.
 
             ---
 
-            ### 📚 So sánh nhanh DDRM, DDIM và DDPM
+            ### 📏 Ý nghĩa nhanh các chỉ số trong bảng
 
-            | Tiêu chí | 🧪 DDRM (Khôi phục ảnh) | ⚡ DDIM (Sinh ảnh nhanh) | 🐢 DDPM (Sinh ảnh gốc) |
-            | :--- | :--- | :--- | :--- |
-            | **Đầu vào** | Phép đo $y_0 = Hx + z$ | Nhiễu $\mathcal{N}(0, I)$ | Nhiễu $\mathcal{N}(0, I)$ |
-            | **Cơ chế** | Suy luận biến phân trong miền phổ SVD của $H$ | Phi Markov (nhảy bước trực tiếp) | Chuỗi Markov bước đơn theo $\beta_t$ |
-            | **Số bước** | **20 bước** (hoặc 100 bước) | **20 bước** | **1000 bước** |
+            | Chỉ số | Chiều tốt | Ý nghĩa |
+            | :--- | :---: | :--- |
+            | **PSNR (dB)** | ↑ Cao hơn | Sai lệch cường độ từng pixel so với ảnh gốc $x$. |
+            | **SSIM** | ↑ Gần 1 | Độ tương đồng cấu trúc cục bộ (Wang 2004, `valid` conv). |
+            | **KID ($\times 10^3$)** | ↓ Thấp hơn | Khoảng cách phân phối đặc trưng Inception-v3 không chệch (`torch-fidelity`, $N \ge 20$). |
+            | **FID** | ↓ Thấp hơn | Khoảng cách Fréchet đặc trưng Inception-v3 (`torch-fidelity`, $N \ge 50$). |
+            | **NFEs / Thời gian / s/it** | ↓ Nhỏ hơn | Số lần gọi mạng neural cho 1 ảnh, thời gian trung bình và tốc độ mỗi bước. |
             """
         )
 

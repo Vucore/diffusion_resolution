@@ -612,7 +612,7 @@ def inspect_cs_operator(
 # ─────────────────────────────────────────────────────────────────────────────
 
 def build_per_image_dataframe(records: List[Dict[str, Any]]) -> pd.DataFrame:
-    """Preserves provenance labels (Paper · Bảng / Paper · Hình / (*)) and full run metadata."""
+    """Clean per-image evaluation metrics dataframe (no external paper benchmark columns)."""
     cols = [
         "image_name",
         "task_id",
@@ -620,7 +620,6 @@ def build_per_image_dataframe(records: List[Dict[str, Any]]) -> pd.DataFrame:
         "H_config",
         "method_id",
         "method_display",
-        "source_label",
         "actual_condition",
         "sigma_y_01",
         "sigma_0_m11",
@@ -637,13 +636,6 @@ def build_per_image_dataframe(records: List[Dict[str, Any]]) -> pd.DataFrame:
         "missing_psnr_ext",
         "missing_mse_ext",
         "missing_mae_ext",
-        "paper_ref_table",
-        "paper_ref_psnr",
-        "paper_ref_ssim",
-        "paper_ref_kid",
-        "paper_ref_fid",
-        "paper_ref_nfes",
-        "paper_ref_note",
     ]
     if not records:
         return pd.DataFrame(columns=cols)
@@ -659,21 +651,22 @@ def build_task_summary_dataframe(
     dist_metrics_by_display: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> pd.DataFrame:
     """
-    Aggregates metrics per method (preserving source_label, exact paper ref columns,
-    s/it from Appendix G, and optional torch-fidelity KID x 10^3 / FID).
+    Clean evaluation matrix: Rows = Methods, Columns = Metrics
+    (PSNR, SSIM, KID x 10^3, FID, NFEs, Runtime, s/it; plus missing-region metrics for Inpainting).
     """
     if not records:
         return pd.DataFrame()
     df = build_per_image_dataframe(records)
     dist_map = dist_metrics_by_display or {}
     has_dist_kid = any(v.get("kid_x1e3") is not None for v in dist_map.values())
+    has_dist_kid_std = any(v.get("kid_std_x1e3") is not None for v in dist_map.values())
     has_dist_fid = any(v.get("fid") is not None for v in dist_map.values())
+    has_missing = df["missing_psnr_ext"].notna().any()
+
     rows = []
-    # Preserve insertion order of methods
     seen_order = list(dict.fromkeys(df["method_display"].tolist()))
     for m_disp in seen_order:
         sub = df[df["method_display"] == m_disp]
-        first = sub.iloc[0]
         n = len(sub)
         psnr_vals = sub["psnr"].dropna().astype(float)
         ssim_vals = sub["ssim"].dropna().astype(float)
@@ -683,8 +676,6 @@ def build_task_summary_dataframe(
         dm = dist_map.get(m_disp, {})
         row: Dict[str, Any] = {
             "Phương pháp": m_disp,
-            "Nguồn thí nghiệm": first["source_label"],
-            "Điều kiện chạy thực tế": first["actual_condition"],
             "Số ảnh": n,
             "PSNR TB (dB)": round(float(psnr_vals.mean()), 2) if len(psnr_vals) else None,
             "PSNR ±": round(float(psnr_vals.std(ddof=0)), 2) if len(psnr_vals) > 1 else 0.0,
@@ -693,28 +684,16 @@ def build_task_summary_dataframe(
         }
         if has_dist_kid or dm:
             row["KID (×10³)"] = dm.get("kid_x1e3")
-            if dm.get("kid_std_x1e3") is not None:
-                row["KID ±"] = dm.get("kid_std_x1e3")
+        if has_dist_kid_std:
+            row["KID ±"] = dm.get("kid_std_x1e3")
         if has_dist_fid:
             row["FID"] = dm.get("fid")
-        row["NFEs TB"] = int(round(nfes_mean))
+        row["NFEs"] = int(round(nfes_mean))
         row["Thời gian TB (s)"] = round(rt_mean, 3)
         row["Tốc độ (s/it)"] = s_per_it
-        if sub["missing_psnr_ext"].notna().any():
-            row["PSNR vùng mất (*) (dB)"] = round(float(sub["missing_psnr_ext"].dropna().mean()), 2)
-            row["MSE vùng mất (*)"] = round(float(sub["missing_mse_ext"].dropna().mean()), 5)
-        row["Mốc Paper (Bảng)"] = str(first["paper_ref_table"]) if pd.notna(first["paper_ref_table"]) else "—"
-        row["Paper PSNR"] = f"{float(first['paper_ref_psnr']):.2f}" if pd.notna(first["paper_ref_psnr"]) else "—"
-        row["Paper SSIM"] = f"{float(first['paper_ref_ssim']):.2f}" if pd.notna(first["paper_ref_ssim"]) else "—"
-        row["Paper KID"] = f"{float(first['paper_ref_kid']):.2f}" if pd.notna(first["paper_ref_kid"]) else "—"
-        row["Paper FID"] = f"{float(first['paper_ref_fid']):.2f}" if pd.notna(first["paper_ref_fid"]) else "—"
-        row["Paper NFEs"] = str(int(first["paper_ref_nfes"])) if pd.notna(first["paper_ref_nfes"]) else "—"
-        note_parts = []
-        if pd.notna(first["paper_ref_note"]) and str(first["paper_ref_note"]).strip():
-            note_parts.append(str(first["paper_ref_note"]).strip())
-        if dm.get("note"):
-            note_parts.append(str(dm["note"]))
-        row["Ghi chú đối chiếu"] = " | ".join(note_parts)
+        if has_missing:
+            row["PSNR vùng mất (dB)"] = round(float(sub["missing_psnr_ext"].dropna().mean()), 2)
+            row["MSE vùng mất"] = round(float(sub["missing_mse_ext"].dropna().mean()), 5)
         rows.append(row)
     return pd.DataFrame(rows)
 
@@ -767,17 +746,17 @@ def build_comparison_figure_png(
     col_titles: List[Tuple[str, str]] = []
     if has_orig:
         col_titles.append(("Ảnh gốc (GT)", "Tham chiếu"))
-    col_titles.append(("Phép đo y (Degraded)", "Đầu vào chung"))
+    col_titles.append(("Phép đo y", "Đầu vào chung"))
     for me in image_rows[0]["method_entries"]:
-        col_titles.append((str(me["name"]), str(me["source_label"])))
+        nfe_lbl = f"{me['nfes']} NFEs" if me.get("nfes", 0) > 0 else "0 NFEs"
+        col_titles.append((str(me["name"]), nfe_lbl))
 
     for ci, (t1, t2) in enumerate(col_titles):
         cx = pad + ci * (cell_size + pad)
         cy = header_h + 6
         draw.rectangle([cx, cy, cx + cell_size, cy + col_hdr_h - 6], fill=(255, 255, 255), outline=(226, 232, 240))
         draw.text((cx + 6, cy + 6), t1[:24], fill=(15, 23, 42), font=font)
-        badge_col = (29, 78, 216) if "Bảng" in t2 else ((4, 120, 87) if "Hình" in t2 else (180, 83, 9))
-        draw.text((cx + 6, cy + 22), t2[:24], fill=badge_col, font=font)
+        draw.text((cx + 6, cy + 22), t2[:24], fill=(71, 85, 105), font=font)
 
     # Rows
     for ri, row in enumerate(image_rows):

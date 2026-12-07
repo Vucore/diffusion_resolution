@@ -218,11 +218,11 @@ TASK_CATALOG: Dict[str, Dict[str, Any]] = {
         "paper_summary": "Paper · Bảng 7–8",
     },
     "deblur_gauss": {
-        "name": "Khử mờ Gaussian đẳng hướng (*)",
-        "short": "Khử mờ Gaussian (*)",
+        "name": "Khử mờ Gaussian đẳng hướng",
+        "short": "Khử mờ Gaussian",
         "icon": "🌫️",
         "operator_name": "Deblurring (isotropic Gaussian)",
-        "desc": "Làm mờ Gaussian tròn đều (`deblur_gauss` của repo), tách riêng khỏi Bảng 7–8.",
+        "desc": "Làm mờ Gaussian tròn đều theo cả hai chiều ngang – dọc.",
         "default_params": {
             "kernel_size": 5,
             "sigma_kernel": 10.0,
@@ -230,14 +230,14 @@ TASK_CATALOG: Dict[str, Dict[str, Any]] = {
             "zero_threshold": 0.03,
             "sigma_y": 0.0,
         },
-        "paper_summary": LABEL_EXT,
+        "paper_summary": "",
     },
     "inpainting": {
         "name": "Vá ảnh (Inpainting)",
         "short": "Vá ảnh",
         "icon": "🩹",
         "operator_name": "Inpainting (pixel mask)",
-        "desc": "Tái tạo vùng pixel bị che mất (preset 50% / chữ của paper, hoặc tự vẽ / tùy chỉnh `(*)`).",
+        "desc": "Tái tạo vùng pixel bị che mất (mất ngẫu nhiên 50%, mặt nạ chữ, hộp chữ nhật hoặc tự vẽ).",
         "default_params": {
             "mask_mode": "random_50",
             "missing_ratio": 0.5,
@@ -248,146 +248,125 @@ TASK_CATALOG: Dict[str, Dict[str, Any]] = {
             "rect_h": 32,
             "sigma_y": 0.0,
         },
-        "paper_summary": "Paper · Hình 1, 3, 8, 9 (tùy chỉnh ghi (*))",
+        "paper_summary": "",
     },
     "color": {
         "name": "Tô màu ảnh xám (Colorization)",
         "short": "Tô màu ảnh xám",
         "icon": "🎨",
         "operator_name": "Colorization (RGB average)",
-        "desc": "Chuyển ảnh xám bằng trung bình 3 kênh RGB và sinh nhiều phương án màu khác nhau theo seed.",
-        "default_params": {"sigma_y": 0.0, "num_seeds": 4},
-        "paper_summary": "Paper · Hình 1, 5, 10, 11 (định tính)",
+        "desc": "Chuyển ảnh xám bằng trung bình 3 kênh RGB và phục hồi lại ảnh màu.",
+        "default_params": {"sigma_y": 0.0, "num_seeds": 1},
+        "paper_summary": "",
     },
     "deno": {
         "name": "Khử nhiễu Gaussian (Denoising)",
         "short": "Khử nhiễu Gaussian",
         "icon": "🧹",
         "operator_name": "Denoising (H = I)",
-        "desc": "Khử nhiễu cộng ($H = I$), so sánh Ảnh nhiễu – MMSE 1 bước – DDRM-20 (Hình 15: $\\sigma_y = 0.75$).",
+        "desc": "Khử nhiễu Gaussian cộng trực tiếp lên ảnh ($H = I$).",
         "default_params": {"sigma_y": 0.75},
-        "paper_summary": "Paper · Hình 15 (định tính)",
+        "paper_summary": "",
     },
     "cs": {
-        "name": "Khôi phục từ phép đo nén (*)",
-        "short": "Phép đo nén CS (*)",
+        "name": "Khôi phục từ phép đo nén (CS)",
+        "short": "Phép đo nén CS",
         "icon": "📡",
         "operator_name": "WalshHadamardCS (FWHT)",
-        "desc": "Chỉ giữ một phần hệ số Walsh-Hadamard rồi phục hồi lại toàn bộ ảnh.",
+        "desc": "Chỉ giữ một phần hệ số biến đổi Walsh-Hadamard rồi phục hồi lại toàn bộ ảnh.",
         "default_params": {"keep_ratio": 0.50, "perm_seed": 1234, "sigma_y": 0.0},
-        "paper_summary": LABEL_EXT,
+        "paper_summary": "",
     },
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 4. ONE-CLICK EXPERIMENT PRESETS
+# 4. ONE-CLICK EXPERIMENT PRESETS (CLEAN TASK-FIRST NAMES)
 # ─────────────────────────────────────────────────────────────────────────────
 
 EXPERIMENT_PRESETS: Dict[str, Dict[str, Any]] = {
     "demo_default": {
-        "label": "Mặc định · SR ×4 khối (σ=0.05 · Bảng 2)",
+        "label": "SR ×4 trung bình khối (có nhiễu σ = 0.05)",
         "task_id": "sr_block",
         "task_params": {"factor": 4, "sigma_y": 0.05},
         "ddrm_steps": 20,
         "red_steps": 100,
         "snips_steps": 1000,
         "recommended_methods": ["baseline", "red_sd", "ddrm"],
-        "source_hint": "Paper · Bảng 2",
     },
-    "table1_sr4": {
-        "label": "Bảng 1 · SR ×4 khối (sạch)",
+    "sr4_clean": {
+        "label": "SR ×4 trung bình khối (không nhiễu)",
         "task_id": "sr_block",
         "task_params": {"factor": 4, "sigma_y": 0.0},
         "ddrm_steps": 20,
         "red_steps": 100,
         "snips_steps": 1000,
         "recommended_methods": ["baseline", "red_sd", "ddrm"],
-        "source_hint": "Paper · Bảng 1",
     },
-    "table1_deblur_uni": {
-        "label": "Bảng 1 · Khử mờ đều 9×9 (sạch)",
-        "task_id": "deblur_uni",
-        "task_params": {"kernel_size": 9, "boundary": "zero", "zero_threshold": 0.03, "sigma_y": 0.0},
-        "ddrm_steps": 20,
-        "red_steps": 500,
-        "snips_steps": 1000,
-        "recommended_methods": ["baseline", "red_sd", "ddrm"],
-        "source_hint": "Paper · Bảng 1",
-    },
-    "table2_deblur_uni": {
-        "label": "Bảng 2 · Khử mờ đều 9×9 (σ=0.05)",
-        "task_id": "deblur_uni",
-        "task_params": {"kernel_size": 9, "boundary": "zero", "zero_threshold": 0.03, "sigma_y": 0.05},
-        "ddrm_steps": 20,
-        "red_steps": 500,
-        "snips_steps": 1000,
-        "recommended_methods": ["baseline", "h_pinv", "red_sd", "ddrm"],
-        "source_hint": "Paper · Bảng 2",
-    },
-    "table3_eta_ablation": {
-        "label": "Bảng 3 · Khử mờ 9×9 (σ=0.05 · Ablation η × η_b)",
-        "task_id": "deblur_uni",
-        "task_params": {"kernel_size": 9, "boundary": "zero", "zero_threshold": 0.03, "sigma_y": 0.05},
-        "ddrm_steps": 20,
-        "red_steps": 500,
-        "snips_steps": 1000,
-        "recommended_methods": ["baseline", "ddrm"],
-        "source_hint": "Paper · Bảng 3",
-    },
-    "table4_red_ablation": {
-        "label": "Bảng 4 · Khử mờ 9×9 (sạch · Quét bước RED-SD)",
-        "task_id": "deblur_uni",
-        "task_params": {"kernel_size": 9, "boundary": "zero", "zero_threshold": 0.03, "sigma_y": 0.0},
-        "ddrm_steps": 20,
-        "red_steps": 100,
-        "snips_steps": 1000,
-        "recommended_methods": ["baseline", "h_pinv", "red_sd", "ddrm"],
-        "source_hint": "Paper · Bảng 4",
-    },
-    "table5_sr4_steps": {
-        "label": "Bảng 5 · SR ×4 khối (σ=0.05 · DDRM 20 vs 100 bước)",
+    "sr8_noisy": {
+        "label": "SR ×8 trung bình khối (nhiễu σ = 0.10)",
         "task_id": "sr_block",
-        "task_params": {"factor": 4, "sigma_y": 0.05},
+        "task_params": {"factor": 8, "sigma_y": 0.1},
         "ddrm_steps": 20,
-        "compare_ddrm_alt": "Thêm DDRM-100 (Bảng 5–6)",
         "red_steps": 100,
         "snips_steps": 1000,
         "recommended_methods": ["baseline", "ddrm"],
-        "source_hint": "Paper · Bảng 5",
     },
-    "table6_deblur_steps": {
-        "label": "Bảng 6 · Khử mờ 9×9 (σ=0.05 · DDRM 20 vs 100 bước)",
-        "task_id": "deblur_uni",
-        "task_params": {"kernel_size": 9, "boundary": "zero", "zero_threshold": 0.03, "sigma_y": 0.05},
+    "sr16_noisy": {
+        "label": "SR ×16 trung bình khối (nhiễu σ = 0.10)",
+        "task_id": "sr_block",
+        "task_params": {"factor": 16, "sigma_y": 0.1},
         "ddrm_steps": 20,
-        "compare_ddrm_alt": "Thêm DDRM-100 (Bảng 5–6)",
-        "red_steps": 500,
+        "red_steps": 100,
         "snips_steps": 1000,
         "recommended_methods": ["baseline", "ddrm"],
-        "source_hint": "Paper · Bảng 6",
     },
-    "table7_sr4_bicubic": {
-        "label": "Bảng 7 · SR ×4 bicubic (sạch)",
+    "sr4_bicubic_clean": {
+        "label": "SR ×4 kernel bicubic (không nhiễu)",
         "task_id": "sr_bicubic",
         "task_params": {"factor": 4, "sigma_y": 0.0, "zero_threshold": 0.03},
         "ddrm_steps": 20,
         "red_steps": 100,
         "snips_steps": 1000,
         "recommended_methods": ["baseline", "red_sd", "ddrm"],
-        "source_hint": "Paper · Bảng 7",
     },
-    "table8_sr4_bicubic": {
-        "label": "Bảng 8 · SR ×4 bicubic (σ=0.05)",
+    "sr4_bicubic_noisy": {
+        "label": "SR ×4 kernel bicubic (nhiễu σ = 0.05)",
         "task_id": "sr_bicubic",
         "task_params": {"factor": 4, "sigma_y": 0.05, "zero_threshold": 0.03},
         "ddrm_steps": 20,
         "red_steps": 100,
         "snips_steps": 1000,
         "recommended_methods": ["baseline", "red_sd", "ddrm"],
-        "source_hint": "Paper · Bảng 8",
     },
-    "table7_deblur_aniso": {
-        "label": "Bảng 7 · Mờ bất đẳng hướng (sạch)",
+    "deblur_uni_clean": {
+        "label": "Khử mờ đều 9×9 (không nhiễu)",
+        "task_id": "deblur_uni",
+        "task_params": {"kernel_size": 9, "boundary": "zero", "zero_threshold": 0.03, "sigma_y": 0.0},
+        "ddrm_steps": 20,
+        "red_steps": 500,
+        "snips_steps": 1000,
+        "recommended_methods": ["baseline", "h_pinv", "red_sd", "ddrm"],
+    },
+    "deblur_uni_noisy005": {
+        "label": "Khử mờ đều 9×9 (nhiễu σ = 0.05)",
+        "task_id": "deblur_uni",
+        "task_params": {"kernel_size": 9, "boundary": "zero", "zero_threshold": 0.03, "sigma_y": 0.05},
+        "ddrm_steps": 20,
+        "red_steps": 500,
+        "snips_steps": 1000,
+        "recommended_methods": ["baseline", "h_pinv", "red_sd", "ddrm"],
+    },
+    "deblur_uni_noisy010": {
+        "label": "Khử mờ đều 9×9 (nhiễu σ = 0.10)",
+        "task_id": "deblur_uni",
+        "task_params": {"kernel_size": 9, "boundary": "zero", "zero_threshold": 0.03, "sigma_y": 0.1},
+        "ddrm_steps": 20,
+        "red_steps": 500,
+        "snips_steps": 1000,
+        "recommended_methods": ["baseline", "h_pinv", "ddrm"],
+    },
+    "deblur_aniso_clean": {
+        "label": "Khử mờ Gaussian bất đẳng hướng (không nhiễu)",
         "task_id": "deblur_aniso",
         "task_params": {
             "kernel_size": 9,
@@ -400,11 +379,10 @@ EXPERIMENT_PRESETS: Dict[str, Dict[str, Any]] = {
         "ddrm_steps": 20,
         "red_steps": 500,
         "snips_steps": 1000,
-        "recommended_methods": ["baseline", "red_sd", "ddrm"],
-        "source_hint": "Paper · Bảng 7",
+        "recommended_methods": ["baseline", "h_pinv", "red_sd", "ddrm"],
     },
-    "table8_deblur_aniso": {
-        "label": "Bảng 8 · Mờ bất đẳng hướng (σ=0.05)",
+    "deblur_aniso_noisy": {
+        "label": "Khử mờ Gaussian bất đẳng hướng (nhiễu σ = 0.05)",
         "task_id": "deblur_aniso",
         "task_params": {
             "kernel_size": 9,
@@ -417,98 +395,61 @@ EXPERIMENT_PRESETS: Dict[str, Dict[str, Any]] = {
         "ddrm_steps": 20,
         "red_steps": 500,
         "snips_steps": 1000,
-        "recommended_methods": ["baseline", "red_sd", "ddrm"],
-        "source_hint": "Paper · Bảng 8",
+        "recommended_methods": ["baseline", "h_pinv", "red_sd", "ddrm"],
     },
-    "fig15_deno": {
-        "label": "Hình 15 · Khử nhiễu (σ=0.75)",
+    "deblur_gauss_clean": {
+        "label": "Khử mờ Gaussian đẳng hướng 5×5 (không nhiễu)",
+        "task_id": "deblur_gauss",
+        "task_params": {"kernel_size": 5, "sigma_kernel": 10.0, "boundary": "zero", "zero_threshold": 0.03, "sigma_y": 0.0},
+        "ddrm_steps": 20,
+        "red_steps": 100,
+        "snips_steps": 1000,
+        "recommended_methods": ["baseline", "h_pinv", "red_sd", "ddrm"],
+    },
+    "deno_075": {
+        "label": "Khử nhiễu Gaussian mạnh (σ = 0.75)",
         "task_id": "deno",
         "task_params": {"sigma_y": 0.75},
         "ddrm_steps": 20,
         "red_steps": 100,
         "snips_steps": 1000,
         "recommended_methods": ["baseline", "mmse_1step", "ddrm"],
-        "source_hint": "Paper · Hình 15",
     },
-    "fig5_color": {
-        "label": "Hình 5 · Tô màu ảnh xám (4 seed)",
-        "task_id": "color",
-        "task_params": {"sigma_y": 0.0, "num_seeds": 4},
-        "ddrm_steps": 20,
-        "red_steps": 100,
-        "snips_steps": 1000,
-        "recommended_methods": ["baseline", "ddrm"],
-        "source_hint": "Paper · Hình 5",
-    },
-    "fig1_3_inp_random": {
-        "label": "Hình 3/8 · Vá ảnh mất 50%",
+    "inp_random50": {
+        "label": "Vá ảnh mất ngẫu nhiên 50% pixel",
         "task_id": "inpainting",
         "task_params": {"mask_mode": "random_50", "missing_ratio": 0.5, "mask_seed": 1234, "sigma_y": 0.0},
         "ddrm_steps": 20,
         "red_steps": 100,
         "snips_steps": 1000,
         "recommended_methods": ["baseline", "ddrm"],
-        "source_hint": "Paper · Hình 3, 8",
     },
-    "fig1_inp_text": {
-        "label": "Hình 1/3 · Vá ảnh mặt nạ chữ",
+    "inp_lorem": {
+        "label": "Vá ảnh mặt nạ chữ Lorem",
         "task_id": "inpainting",
         "task_params": {"mask_mode": "lorem", "missing_ratio": 0.5, "mask_seed": 1234, "sigma_y": 0.0},
         "ddrm_steps": 20,
         "red_steps": 100,
         "snips_steps": 1000,
         "recommended_methods": ["baseline", "ddrm"],
-        "source_hint": "Paper · Hình 1, 3",
     },
-    "fig7_9_sr8": {
-        "label": "Hình 7/9 · SR ×8 khối (σ=0.1 · khuôn mặt)",
-        "task_id": "sr_block",
-        "task_params": {"factor": 8, "sigma_y": 0.1},
+    "color_default": {
+        "label": "Tô màu ảnh xám (không nhiễu)",
+        "task_id": "color",
+        "task_params": {"sigma_y": 0.0, "num_seeds": 1},
         "ddrm_steps": 20,
         "red_steps": 100,
         "snips_steps": 1000,
         "recommended_methods": ["baseline", "ddrm"],
-        "source_hint": "Paper · Hình 7, 9",
     },
-    "fig7_9_sr16": {
-        "label": "Hình 7/9 · SR ×16 khối (σ=0.1 · khuôn mặt)",
-        "task_id": "sr_block",
-        "task_params": {"factor": 16, "sigma_y": 0.1},
-        "ddrm_steps": 20,
-        "red_steps": 100,
-        "snips_steps": 1000,
-        "recommended_methods": ["baseline", "ddrm"],
-        "source_hint": "Paper · Hình 7, 9",
-    },
-    "fig6_8_9_deblur01": {
-        "label": "Hình 6/8/9 · Khử mờ đều 9×9 (σ=0.1 · khuôn mặt)",
-        "task_id": "deblur_uni",
-        "task_params": {"kernel_size": 9, "boundary": "zero", "zero_threshold": 0.03, "sigma_y": 0.1},
-        "ddrm_steps": 20,
-        "red_steps": 500,
-        "snips_steps": 1000,
-        "recommended_methods": ["baseline", "h_pinv", "ddrm"],
-        "source_hint": "Paper · Hình 6, 8, 9",
-    },
-    "ext_deblur_gauss": {
-        "label": "(*) Khử mờ Gaussian đẳng hướng",
-        "task_id": "deblur_gauss",
-        "task_params": {"kernel_size": 5, "sigma_kernel": 10.0, "boundary": "zero", "zero_threshold": 0.03, "sigma_y": 0.0},
-        "ddrm_steps": 20,
-        "red_steps": 100,
-        "snips_steps": 1000,
-        "recommended_methods": ["baseline", "red_sd", "ddrm"],
-        "source_hint": LABEL_EXT,
-    },
-    "ext_cs_wh": {
-        "label": "(*) Phép đo nén CS (giữ 50%)",
+    "cs_wh50": {
+        "label": "Phép đo nén Walsh-Hadamard (giữ 50%)",
         "task_id": "cs",
         "task_params": {"keep_ratio": 0.50, "perm_seed": 1234, "sigma_y": 0.0},
         "ddrm_steps": 20,
         "red_steps": 100,
         "snips_steps": 1000,
         "recommended_methods": ["baseline", "ddrm"],
-        "source_hint": LABEL_EXT,
     },
 }
 
@@ -518,8 +459,9 @@ EXPERIMENT_PRESETS: Dict[str, Dict[str, Any]] = {
 
 METHOD_CATALOG: Dict[str, Dict[str, Any]] = {
     "baseline": {
-        "name": "Đối chứng đơn giản",
+        "name": "Đối chứng cơ bản (Baseline)",
         "short": "Baseline",
+        "kind_tag": "0 NFEs · Không dùng AI",
         "needs_diffusion": False,
         "needs_gan": False,
         "supported_tasks": {
@@ -533,92 +475,81 @@ METHOD_CATALOG: Dict[str, Dict[str, Any]] = {
             "deno",
             "cs",
         },
-        "desc": "Bicubic phóng ảnh (SR), chính ảnh mờ (khử mờ), chính ảnh nhiễu (khử nhiễu), nội suy vùng mất (* vá ảnh), ảnh xám (* tô màu), H†y (* CS).",
+        "desc": "Mức sàn không dùng mô hình học sâu: dùng nội suy Bicubic để phóng ảnh (SR), giữ nguyên ảnh mờ/nhiễu/xám đầu vào, nội suy mượt vùng khuyết (Vá ảnh), hoặc nghịch đảo giả H†y (CS).",
     },
     "h_pinv": {
-        "name": "Nghịch đảo giả H†y (Phụ lục D.5)",
-        "short": "H†y (0 NFE)",
+        "name": "Nghịch đảo giả H†y",
+        "short": "H†y",
+        "kind_tag": "0 NFEs · Giải đại số SVD",
         "needs_diffusion": False,
         "needs_gan": False,
         "supported_tasks": {"deblur_uni", "deblur_aniso", "deblur_gauss"},
-        "desc": "Phép nghịch đảo giả trực tiếp H†y (0 NFEs, Phụ lục D.5 tr. 18): đạt 32.41 dB trên mờ sạch nhưng khuếch đại nhiễu mạnh và sụp đổ khi có nhiễu đo.",
+        "desc": "Giải ngược trực tiếp toán tử làm mờ bằng phân tích SVD (không dùng AI). Rất nhanh và khôi phục tốt khi ảnh mờ không có nhiễu, nhưng khi có nhiễu đo sẽ khuếch đại nhiễu cực mạnh làm hỏng ảnh.",
     },
     "mmse_1step": {
-        "name": "MMSE 1 bước (Hình 15)",
+        "name": "MMSE 1 bước",
         "short": "MMSE 1-step",
+        "kind_tag": "1 NFE · Khử nhiễu 1 lần",
         "needs_diffusion": True,
         "needs_gan": False,
         "supported_tasks": {"deno"},
-        "desc": "Chọn mốc t* gần σ_y nhất theo Phụ lục B (t* = argmin |σ_t − σ_0|) và gọi mạng diffusion đúng 1 lần (1 NFE) để ước lượng ảnh sạch.",
+        "desc": "Tự động chọn đúng mốc thời gian t* tương ứng với độ lớn nhiễu σ_y rồi gọi mạng khuếch tán đúng 1 lần để ước lượng kỳ vọng ảnh sạch. Cực nhanh và PSNR thường cao, nhưng ảnh dễ hơi mịn/mờ khi nhiễu mạnh.",
+    },
+    "ddrm": {
+        "name": "DDRM",
+        "short": "DDRM",
+        "kind_tag": "Diffusion · Miền phổ SVD",
+        "needs_diffusion": True,
+        "needs_gan": False,
+        "supported_tasks": {
+            "sr_block",
+            "sr_bicubic",
+            "deblur_uni",
+            "deblur_aniso",
+            "deblur_gauss",
+            "inpainting",
+            "color",
+            "deno",
+            "cs",
+        },
+        "desc": "Khôi phục ảnh bằng suy luận biến phân trên miền phổ SVD của toán tử H, kết hợp trực tiếp thông tin đo y với tri thức khuôn mặt từ mạng khuếch tán trong rất ít bước (mặc định 20 bước).",
+    },
+    "red_sd": {
+        "name": "RED-SD (Hạ dốc đứng)",
+        "short": "RED-SD",
+        "kind_tag": "Plug-and-Play · Lặp kênh Y",
+        "needs_diffusion": True,
+        "needs_gan": False,
+        "supported_tasks": {"sr_block", "sr_bicubic", "deblur_uni", "deblur_aniso", "deblur_gauss"},
+        "desc": "Thuật toán tối ưu hóa lặp Plug-and-Play trên kênh độ sáng Y (giữ nguyên màu Cb/Cr từ ảnh khởi tạo), dùng bước cuối t = 0 của mạng khuếch tán làm bộ khử nhiễu ở mỗi vòng hạ dốc đứng.",
+    },
+    "snips": {
+        "name": "SNIPS (Langevin miền phổ)",
+        "short": "SNIPS",
+        "kind_tag": "Diffusion · Langevin MCMC",
+        "needs_diffusion": True,
+        "needs_gan": False,
+        "supported_tasks": {
+            "sr_block",
+            "sr_bicubic",
+            "deblur_uni",
+            "deblur_aniso",
+            "deblur_gauss",
+            "inpainting",
+            "color",
+            "deno",
+            "cs",
+        },
+        "desc": "Lấy mẫu hậu nghiệm bằng động lực học Langevin ủ nhiệt (Annealed Langevin) trong miền phổ SVD của H, đi qua toàn bộ chuỗi mốc nhiễu của mạng khuếch tán (chậm hơn DDRM nhiều lần).",
     },
     "dgp": {
         "name": "DGP – Deep Generative Prior",
         "short": "DGP",
+        "kind_tag": "GAN · Đang tạm khóa",
         "needs_diffusion": False,
         "needs_gan": True,
         "supported_tasks": {"sr_block", "sr_bicubic", "deblur_uni", "deblur_aniso", "deblur_gauss", "inpainting", "color"},
-        "desc": "Tối ưu hóa vector ẩn z và trọng số generator GAN theo từng giai đoạn (Pan et al., ECCV 2020; preset bảng gốc 1.500 NFEs).",
-    },
-    "red_sd": {
-        "name": "RED-SD (Steepest Descent · Phụ lục F)",
-        "short": "RED-SD",
-        "needs_diffusion": True,
-        "needs_gan": False,
-        "supported_tasks": {"sr_block", "sr_bicubic", "deblur_uni", "deblur_aniso", "deblur_gauss"},
-        "desc": "Vòng lặp hạ dốc đứng trên kênh độ sáng Y (YCbCr, giữ cố định Cb/Cr), dùng bước cuối t=0 của mạng diffusion (σ=0.005), λ=500, 100 bước SR / 500 bước khử mờ.",
-    },
-    "snips": {
-        "name": "SNIPS (Spectral Langevin · Phụ lục F)",
-        "short": "SNIPS",
-        "needs_diffusion": True,
-        "needs_gan": False,
-        "supported_tasks": {
-            "sr_block",
-            "sr_bicubic",
-            "deblur_uni",
-            "deblur_aniso",
-            "deblur_gauss",
-            "inpainting",
-            "color",
-            "deno",
-            "cs",
-        },
-        "desc": "Sampler Langevin trong miền phổ SVD của H dùng chung mạng diffusion với DDRM. Preset so sánh gốc: 1.000 mốc, τ = 1, c = 0.67.",
-    },
-    "ddrm": {
-        "name": "DDRM (vô điều kiện)",
-        "short": "DDRM",
-        "needs_diffusion": True,
-        "needs_gan": False,
-        "supported_tasks": {
-            "sr_block",
-            "sr_bicubic",
-            "deblur_uni",
-            "deblur_aniso",
-            "deblur_gauss",
-            "inpainting",
-            "color",
-            "deno",
-            "cs",
-        },
-        "desc": "Denoising Diffusion Restoration Models trong miền phổ SVD (Kawar et al., NeurIPS 2022). Preset chính: 20 bước, η = 0.85, η_b = 1.0.",
-    },
-    "ilvr": {
-        "name": "ILVR (Phụ lục H)",
-        "short": "ILVR",
-        "needs_diffusion": True,
-        "needs_gan": False,
-        "supported_tasks": {
-            "sr_block",
-            "sr_bicubic",
-            "deblur_uni",
-            "deblur_aniso",
-            "deblur_gauss",
-            "inpainting",
-            "color",
-            "cs",
-        },
-        "desc": "Iterative Latent Variable Refinement (Choi et al., 2021; 250 bước gốc hoặc 20 bước theo Phụ lục H). Tương đương DDRM khi η = η_b = 1, σ_y = 0 (không xử lý nhiễu đo).",
+        "desc": "Tối ưu hóa vector ẩn và tinh chỉnh trọng số mạng GAN (cần checkpoint GAN 64×64 đủ cả G và D).",
     },
 }
 
@@ -746,71 +677,35 @@ def get_task_provenance(task_id: str, task_params: Dict[str, Any]) -> Tuple[str,
 
 def get_ordered_methods_for_task(task_id: str, include_extensions: bool = True) -> List[str]:
     """
-    Section 4: Determine the ordered candidate methods presented when user selects a task.
+    Returns distinct runnable comparison methods for the active task
+    (excludes special-case variants like ILVR and locked methods like DGP).
     """
-    if task_id == "sr_block":
-        methods = ["baseline", "red_sd", "snips", "ddrm", "dgp"]
-        if include_extensions:
-            methods.insert(4, "ilvr")
-        return methods
-    if task_id == "deblur_uni":
-        methods = ["baseline", "h_pinv", "red_sd", "snips", "ddrm", "dgp"]
-        if include_extensions:
-            methods.insert(5, "ilvr")
-        return methods
-    if task_id == "sr_bicubic":
-        methods = ["baseline", "red_sd", "snips", "ddrm", "dgp"]
-        if include_extensions:
-            methods.insert(4, "ilvr")
-        return methods
-    if task_id == "deblur_aniso":
-        methods = ["baseline", "h_pinv", "red_sd", "snips", "ddrm", "dgp"]
-        if include_extensions:
-            methods.insert(5, "ilvr")
-        return methods
+    if task_id in ("sr_block", "sr_bicubic"):
+        return ["baseline", "ddrm", "red_sd", "snips"]
+    if task_id in ("deblur_uni", "deblur_aniso", "deblur_gauss"):
+        return ["baseline", "h_pinv", "ddrm", "red_sd", "snips"]
     if task_id == "deno":
-        methods = ["baseline", "mmse_1step", "ddrm"]
-        if include_extensions:
-            methods.extend(["snips", "red_sd", "dgp"])
-        return methods
-    if task_id == "deblur_gauss":
-        methods = ["baseline", "h_pinv", "red_sd", "snips", "ddrm"]
-        if include_extensions:
-            methods.extend(["ilvr", "dgp"])
-        return methods
-    if task_id == "inpainting":
-        methods = ["baseline", "ddrm", "snips"]
-        if include_extensions:
-            methods.extend(["ilvr", "dgp", "red_sd", "mmse_1step"])
-        return methods
-    if task_id == "color":
-        methods = ["baseline", "ddrm", "snips"]
-        if include_extensions:
-            methods.extend(["ilvr", "dgp", "red_sd", "mmse_1step"])
-        return methods
-    # cs
-    methods = ["baseline", "ddrm", "snips"]
-    if include_extensions:
-        methods.extend(["ilvr", "red_sd", "dgp", "mmse_1step"])
-    return methods
+        return ["baseline", "mmse_1step", "ddrm", "snips"]
+    # inpainting, color, cs
+    return ["baseline", "ddrm", "snips"]
 
 
 def _baseline_display_name(task_id: str, task_params: Dict[str, Any]) -> str:
     if task_id in ("sr_block", "sr_bicubic"):
-        return "Bicubic phóng ảnh (Đối chứng)"
+        return "Bicubic phóng ảnh (Baseline)"
     if task_id in ("deblur_uni", "deblur_aniso", "deblur_gauss"):
-        return "Ảnh mờ đầu vào (Đối chứng)"
+        return "Ảnh mờ đầu vào (Baseline)"
     if task_id == "deno":
-        return "Ảnh nhiễu (Đối chứng)"
+        return "Ảnh nhiễu đầu vào (Baseline)"
     if task_id == "inpainting":
         if task_params.get("baseline_inpaint_interp", True):
-            return "Vá nội suy (*) (Đối chứng)"
-        return "Ảnh che gốc (*) (Đối chứng)"
+            return "Vá nội suy mượt (Baseline)"
+        return "Ảnh che gốc (Baseline)"
     if task_id == "color":
-        return "Ảnh xám gốc (*) (Đối chứng)"
+        return "Ảnh xám gốc (Baseline)"
     if task_id == "cs":
-        return "Nghịch đảo giả H†y (*) (Đối chứng)"
-    return "Đối chứng đơn giản"
+        return "Nghịch đảo giả H†y (Baseline)"
+    return "Đối chứng cơ bản (Baseline)"
 
 
 def evaluate_combination(
@@ -848,8 +743,7 @@ def evaluate_combination(
         display_name = f"DGP ({d_steps} NFEs)"
     elif method_id == "ilvr":
         i_steps = int(method_params.get("ilvr_steps", 20))
-        suffix = "gốc" if i_steps == 250 else "Phụ lục H"
-        display_name = f"ILVR ({i_steps} bước · {suffix})"
+        display_name = f"ILVR ({i_steps} bước)"
 
     # 2. Determine operator compatibility & checkpoint status
     if task_id not in m_meta["supported_tasks"]:
