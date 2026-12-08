@@ -15,8 +15,7 @@ def get_timestep_embedding(timesteps, embedding_dim):
 
     half_dim = embedding_dim // 2
     emb = math.log(10000) / (half_dim - 1)
-    emb = torch.exp(torch.arange(half_dim, dtype=torch.float32) * -emb)
-    emb = emb.to(device=timesteps.device)
+    emb = torch.exp(torch.arange(half_dim, dtype=torch.float32, device=timesteps.device) * -emb)
     emb = timesteps.float()[:, None] * emb[None, :]
     emb = torch.cat([torch.sin(emb), torch.cos(emb)], dim=1)
     if embedding_dim % 2 == 1:  # zero pad
@@ -25,8 +24,8 @@ def get_timestep_embedding(timesteps, embedding_dim):
 
 
 def nonlinearity(x):
-    # swish
-    return x*torch.sigmoid(x)
+    # fused swish (exact x * sigmoid(x))
+    return torch.nn.functional.silu(x)
 
 
 def Normalize(in_channels):
@@ -168,21 +167,13 @@ class AttnBlock(nn.Module):
         k = self.k(h_)
         v = self.v(h_)
 
-        # compute attention
+        # compute attention via fused SDPA (Flash/Memory-Efficient Attention, mathematically exact)
         b, c, h, w = q.shape
-        q = q.reshape(b, c, h*w)
-        q = q.permute(0, 2, 1)   # b,hw,c
-        k = k.reshape(b, c, h*w)  # b,c,hw
-        w_ = torch.bmm(q, k)     # b,hw,hw    w[b,i,j]=sum_c q[b,i,c]k[b,c,j]
-        w_ = w_ * (int(c)**(-0.5))
-        w_ = torch.nn.functional.softmax(w_, dim=2)
-
-        # attend to values
-        v = v.reshape(b, c, h*w)
-        w_ = w_.permute(0, 2, 1)   # b,hw,hw (first hw of k, second of q)
-        # b, c,hw (hw of q) h_[b,c,j] = sum_i v[b,c,i] w_[b,i,j]
-        h_ = torch.bmm(v, w_)
-        h_ = h_.reshape(b, c, h, w)
+        q_s = q.reshape(b, c, h * w).transpose(1, 2).unsqueeze(1)
+        k_s = k.reshape(b, c, h * w).transpose(1, 2).unsqueeze(1)
+        v_s = v.reshape(b, c, h * w).transpose(1, 2).unsqueeze(1)
+        h_ = torch.nn.functional.scaled_dot_product_attention(q_s, k_s, v_s)
+        h_ = h_.squeeze(1).transpose(1, 2).reshape(b, c, h, w)
 
         h_ = self.proj_out(h_)
 

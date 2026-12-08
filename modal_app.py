@@ -340,7 +340,7 @@ def run_batch(
         compute_ssim,
         load_simple_diffusion_model,
         load_stylegan2_bundle,
-        run_baseline,
+        run_baseline_batch,
         run_ddrm_batch,
         run_dgp_batch,
         run_h_pinv,
@@ -443,6 +443,12 @@ def run_batch(
     needs_diff = any(METHOD_CATALOG[m]["needs_diffusion"] for m in valid_methods)
     needs_gan = any(METHOD_CATALOG[m]["needs_gan"] for m in valid_methods)
     diff_model = load_simple_diffusion_model(config, "/vol/ckpt_708000.pth", device) if needs_diff else None
+    if diff_model is not None and device.type == "cuda" and any(m in ("snips", "red_sd") for m in valid_methods):
+        try:
+            diff_model = torch.compile(diff_model, mode="default", dynamic=False)
+            print("  ⚡ Đã bật torch.compile (static) + BF16 + channels_last + SDPA cho UNet khuếch tán!", flush=True)
+        except Exception as _ce:
+            print(f"  [Info] Dùng chế độ eager BF16 + channels_last + SDPA cho UNet ({_ce})", flush=True)
     gan_bundle = load_stylegan2_bundle("/vol/models/diffusion-stylegan2-celeba.pkl", device) if needs_gan else None
 
     print(f"Running `{task}` on {ds_label} ({n_total:,} images, batch={batch_size}, device={device})")
@@ -568,7 +574,7 @@ def run_batch(
                         )
 
                 if mid == "baseline":
-                    mres_list = [run_baseline(m_i, config, task_params, seed=job_seed) for m_i in chunk_meas]
+                    mres_list = run_baseline_batch(chunk_meas, config, task_params, seed=job_seed)
                     used_ckpt = "Không dùng"
                 elif mid == "h_pinv":
                     mres_list = [run_h_pinv(m_i, config, seed=job_seed) for m_i in chunk_meas]
@@ -716,7 +722,16 @@ def run_batch(
     zip_bytes = build_report_zip_bytes(per_image_df, summary_df, config_payload, comp_png, image_rows)
 
     sig_tag = "0" if abs(float(task_params.get("sigma_y", 0.0))) < 1e-9 else f"{float(task_params.get('sigma_y', 0.0)):g}"
-    m_tag = "dgp" if valid_methods == ["dgp"] else ("nodgp" if "dgp" not in valid_methods else "all")
+    if valid_methods == ["dgp"]:
+        m_tag = "dgp"
+    elif valid_methods == ["snips"]:
+        m_tag = "snips"
+    elif "dgp" not in valid_methods and "snips" not in valid_methods:
+        m_tag = "fast"
+    elif "dgp" not in valid_methods:
+        m_tag = "nodgp"
+    else:
+        m_tag = "all"
     out_dir = f"/vol/results/{task}_sig{sig_tag}_{dataset}_{n_total}imgs_{m_tag}_{ts_tag}"
     os.makedirs(out_dir, exist_ok=True)
     per_image_df.to_csv(os.path.join(out_dir, "per_image_metrics.csv"), index=False, encoding="utf-8-sig")
@@ -891,9 +906,9 @@ SUITE_DGP11 = [
 def run_suite(
     suite: str = "9tasks",
     dataset: str = "ffhq",
-    methods: str = "nodgp",
+    methods: str = "fast",
     n_images: int = 1000,
-    batch_size: int = 128,
+    batch_size: int = 256,
     ddrm_steps: int = 20,
     snips_steps: int = 1000,
     dgp_steps: int = 300,

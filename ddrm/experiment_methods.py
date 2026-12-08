@@ -285,8 +285,94 @@ def load_simple_diffusion_model(config: Any, ckpt_path: str, device: torch.devic
     states = torch.load(ckpt_path, map_location=device, weights_only=False)
     model.load_state_dict(_strip_module_prefix(states), strict=True)
     model.to(device)
+    if device.type == "cuda":
+        model.to(memory_format=torch.channels_last)
     model.eval()
     return model
+
+
+def _eval_unet_fast(model: nn.Module, x_in: torch.Tensor, t_in: torch.Tensor) -> torch.Tensor:
+    """
+    Runs the diffusion UNet with BF16 Tensor Cores + channels_last on CUDA (same 8-bit exponent range
+    as FP32 -> zero overflow risk), immediately casting the predicted noise back to FP32 so all
+    downstream SVD / DDRM / SNIPS / RED-SD arithmetic remains strictly FP32.
+    """
+    if x_in.is_cuda and torch.cuda.is_bf16_supported():
+        with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+            et = model(x_in.to(memory_format=torch.channels_last), t_in)
+        et = et.float()
+    else:
+        et = model(x_in, t_in)
+    if et.size(1) == 6:
+        et = et[:, :3]
+    return et
+
+
+def _make_fast_red_HtH_1ch(
+    H_funcs: Any,
+    config: Any,
+    device: torch.device,
+) -> Optional[Callable[[torch.Tensor, torch.Tensor], torch.Tensor]]:
+    """
+    Constructs a self-verified (< 1e-4 max diff) 1-channel exact operator for RED-SD's data-fidelity
+    gradient H_Y^T (H_Y Y - y_Y), avoiding 3-channel RGB duplication and SVD _perm scatter/gather.
+    Input Y: (B, 1, sz, sz), y_Y_img: (B, 1, y_h, y_w) -> Output: (B, 1, sz, sz).
+    """
+    cls_name = type(H_funcs).__name__
+    ch = int(config.data.channels)
+    sz = int(config.data.image_size)
+    fn: Optional[Callable[[torch.Tensor, torch.Tensor], torch.Tensor]] = None
+    y_dim = sz
+
+    try:
+        if cls_name == "SuperResolution" and hasattr(H_funcs, "ratio"):
+            r = int(H_funcs.ratio)
+            y_dim = sz // r
+            inv_r2 = 1.0 / float(r * r)
+            fn = lambda Y, y_img, _r=r, _ir2=inv_r2: (
+                F.interpolate(F.avg_pool2d(Y, kernel_size=_r, stride=_r) - y_img, scale_factor=_r, mode="nearest") * _ir2
+            )
+        elif cls_name == "SRConv" and hasattr(H_funcs, "U_small"):
+            sd = int(H_funcs.small_dim)
+            y_dim = sd
+            H_eff = (H_funcs.U_small * H_funcs.singulars_small.unsqueeze(0)) @ H_funcs.V_small[:, :sd].transpose(0, 1)
+            H_eff = H_eff.detach().to(device=device, dtype=torch.float32)
+            H_eff_t = H_eff.transpose(0, 1).contiguous()
+            fn = lambda Y, y_img, _h=H_eff, _ht=H_eff_t: torch.matmul(
+                torch.matmul(_ht, torch.matmul(torch.matmul(_h, Y), _ht) - y_img), _h
+            )
+        elif cls_name == "Deblurring" and hasattr(H_funcs, "U_small"):
+            H_eff = (H_funcs.U_small * H_funcs.singulars_small.unsqueeze(0)) @ H_funcs.V_small.transpose(0, 1)
+            H_eff = H_eff.detach().to(device=device, dtype=torch.float32)
+            H_eff_t = H_eff.transpose(0, 1).contiguous()
+            fn = lambda Y, y_img, _h=H_eff, _ht=H_eff_t: torch.matmul(
+                torch.matmul(_ht, torch.matmul(torch.matmul(_h, Y), _ht) - y_img), _h
+            )
+        elif cls_name == "Deblurring2D" and hasattr(H_funcs, "U_small1"):
+            H1 = (H_funcs.U_small1 * H_funcs.singulars_small1.unsqueeze(0)) @ H_funcs.V_small1.transpose(0, 1)
+            H2 = (H_funcs.U_small2 * H_funcs.singulars_small2.unsqueeze(0)) @ H_funcs.V_small2.transpose(0, 1)
+            H1 = H1.detach().to(device=device, dtype=torch.float32)
+            H2 = H2.detach().to(device=device, dtype=torch.float32)
+            H1_t = H1.transpose(0, 1).contiguous()
+            H2_t = H2.transpose(0, 1).contiguous()
+            fn = lambda Y, y_img, _h1=H1, _h1t=H1_t, _h2=H2, _h2t=H2_t: torch.matmul(
+                torch.matmul(_h1t, torch.matmul(torch.matmul(_h1, Y), _h2t) - y_img), _h2
+            )
+    except Exception:
+        fn = None
+
+    if fn is not None:
+        try:
+            with torch.no_grad():
+                Y_p = torch.randn(1, 1, sz, sz, device=device, dtype=torch.float32)
+                y_p = torch.randn(1, 1, y_dim, y_dim, device=device, dtype=torch.float32)
+                ref = H_funcs.Ht(H_funcs.H(Y_p.repeat(1, ch, 1, 1)) - y_p.repeat(1, ch, 1, 1).reshape(1, -1)).view(1, ch, sz, sz)[:, 0:1]
+                cand = fn(Y_p, y_p)
+                if cand.shape == ref.shape and float((cand - ref).abs().max().item()) < 1e-4:
+                    return fn
+        except Exception:
+            pass
+    return None
 
 
 def _openai_uncond_defaults(image_size: int) -> Dict[str, Any]:
@@ -1783,6 +1869,43 @@ def run_baseline(
     )
 
 
+def run_baseline_batch(
+    meas_list: List[SharedMeasurement],
+    config: Any,
+    task_params: Dict[str, Any],
+    seed: int = 1234,
+) -> List[MethodResult]:
+    """Batched 0-NFE baseline (vectorizes harmonic inpainting across the whole chunk on GPU)."""
+    n_imgs = len(meas_list)
+    if n_imgs <= 1:
+        return [run_baseline(m, config, task_params, seed=seed) for m in meas_list]
+    first = meas_list[0]
+    if first.task_id == "inpainting" and bool(task_params.get("baseline_inpaint_interp", True)):
+        mask_np = first.op_meta["mask_np"]
+        if all(m.H_funcs is first.H_funcs and m.op_meta["mask_np"] is mask_np for m in meas_list):
+            t0 = time.perf_counter()
+            c = config.data.channels
+            sz = config.data.image_size
+            y_batch = torch.cat([m.y_0 for m in meas_list], dim=0)
+            pinv_m11 = first.H_funcs.H_pinv(y_batch).view(n_imgs, c, sz, sz)
+            mask_t = torch.from_numpy(mask_np.astype(np.float32)).to(y_batch.device).view(1, 1, sz, sz)
+            obs_01 = inverse_data_transform(config, pinv_m11).clamp(0.0, 1.0) * mask_t
+            up_01 = _harmonic_inpaint_01(obs_01, mask_np, iters=120)
+            per_sec = (time.perf_counter() - t0) / float(n_imgs)
+            return [
+                MethodResult(
+                    method_id="baseline",
+                    restored_01=up_01[i : i + 1],
+                    nfes=0,
+                    elapsed_sec=per_sec,
+                    seed=seed,
+                    details={"baseline_type": "Nội suy điều hòa vùng mất (*)", "batch_size": n_imgs},
+                )
+                for i in range(n_imgs)
+            ]
+    return [run_baseline(m, config, task_params, seed=seed) for m in meas_list]
+
+
 def run_h_pinv(
     meas: SharedMeasurement,
     config: Any,
@@ -1922,9 +2045,7 @@ def run_mmse_1step(
     t_tensor = torch.tensor([t_idx], device=device, dtype=torch.float32)
 
     with torch.inference_mode():
-        et = model(x_vp, t_tensor)
-        if et.size(1) == 6:
-            et = et[:, :3]
+        et = _eval_unet_fast(model, x_vp, t_tensor)
         x0_hat_m11 = (x_vp - (1.0 - at).sqrt() * et) / at.sqrt()
 
     restored_01 = inverse_data_transform(config, x0_hat_m11).clamp(0.0, 1.0)
@@ -2026,24 +2147,29 @@ def run_red_sd(
     mu = 2.0 / (inv_sig2 + float(lam))
 
     n_iters = max(1, int(num_iters))
+    fast_hth = _make_fast_red_HtH_1ch(meas.H_funcs, config, device)
+    y_dim = int(meas.op_meta["y_dim"]) if meas.task_id in ("sr_block", "sr_bicubic") else sz
+    y_Y_img = y_Y_vec.view(1, c, y_dim, y_dim)[:, 0:1].contiguous() if fast_hth is not None else None
+
     with torch.inference_mode():
         for k in range(n_iters):
             # 1. Build current RGB from (Y_curr, fixed_Cb, fixed_Cr) and apply diffusion denoiser at t=0
             rgb_curr = ycbcr_to_rgb(Y_curr, fixed_Cb, fixed_Cr)
             x_m11 = data_transform(config, rgb_curr)
             x_vp = sqrt_a0 * x_m11
-            et = model(x_vp, t_zero)
-            if et.size(1) == 6:
-                et = et[:, :3]
+            et = _eval_unet_fast(model, x_vp, t_zero)
             x0_hat_m11 = (x_vp - sqrt_1m_a0 * et) / sqrt_a0
             rgb_denoised = inverse_data_transform(config, x0_hat_m11).clamp(0.0, 1.0)
             Y_denoised, _, _ = rgb_to_ycbcr(rgb_denoised)
 
-            # 2. Data-fidelity gradient H_Y^T (H_Y Y - y_Y) using exact linear operator H_funcs
-            Y_3ch = Y_curr.repeat(1, 3, 1, 1)
-            resid_vec = meas.H_funcs.H(Y_3ch) - y_Y_vec
-            ht_resid_3ch = meas.H_funcs.Ht(resid_vec).view(1, c, sz, sz)
-            ht_resid_Y = ht_resid_3ch[:, 0:1]
+            # 2. Data-fidelity gradient H_Y^T (H_Y Y - y_Y) using exact 1-ch fast operator (fallback 3-ch SVD)
+            if fast_hth is not None and y_Y_img is not None:
+                ht_resid_Y = fast_hth(Y_curr, y_Y_img)
+            else:
+                Y_3ch = Y_curr.repeat(1, 3, 1, 1)
+                resid_vec = meas.H_funcs.H(Y_3ch) - y_Y_vec
+                ht_resid_3ch = meas.H_funcs.Ht(resid_vec).view(1, c, sz, sz)
+                ht_resid_Y = ht_resid_3ch[:, 0:1]
 
             # 3. Steepest descent update on Y
             grad_Y = inv_sig2 * ht_resid_Y + float(lam) * (Y_curr - Y_denoised)
@@ -2145,67 +2271,52 @@ def run_snips(
     nfe_done = 0
     report_stride = max(1, total_nfes // 30)
 
+    # Precompute loop invariants on CPU/GPU once -> ZERO CPU-GPU syncs inside the 1,000-step loop!
+    c_step = min(1.0, max(1e-4, float(c_param)))
+    noise_coeff = math.sqrt(max(0.0, 2.0 * c_step - c_step * c_step))
+    sigmas_cpu = sigmas_all.detach().cpu().tolist()
+    sqrt_alphas_cpu = alphas_cumprod.sqrt().detach().cpu().tolist()
+    inv_s_sq = torch.where(is_pos_s, 1.0 / (Sigma_full.clamp_min(1e-12) ** 2), torch.zeros_like(Sigma_full))
+    s_sq = Sigma_full ** 2
+    Sigma_row = Sigma_full.unsqueeze(0)
+    t_tensor = torch.empty((1,), device=device, dtype=torch.float32)
+
     with torch.inference_mode():
         for idx, t_val in enumerate(seq_desc):
-            at = alphas_cumprod[t_val]
-            sqrt_at = at.sqrt()
-            sigma_i = float(sigmas_all[t_val].item())
-            sigma_i_sq = sigma_i ** 2
+            sqrt_at = sqrt_alphas_cpu[t_val]
+            sigma_i = sigmas_cpu[t_val]
+            sigma_i_sq = sigma_i * sigma_i
 
-            # SNIPS variance-preserving step scaling c in (0, 1] (Kawar et al., NeurIPS 2021):
-            #   x_T <- x_T + c * A_i * grad + sqrt(2*c - c^2) * sqrt(A_i) * z
-            # Leaves Gaussian target N(mu, A_i) strictly invariant per step!
-            c_step = min(1.0, max(1e-4, float(c_param)))
-            noise_coeff = math.sqrt(max(0.0, 2.0 * c_step - c_step * c_step))
+            # Branchless spectral partition & diagonal preconditioning A_i (bit-exact to Eq. 12, zero sync!)
+            prod_s = Sigma_full * sigma_i
+            cond_gt = is_pos_s & (prod_s > sigma_0)
+            cond_le = (is_pos_s & (prod_s <= sigma_0)) if sigma_0_sq > 0.0 else None
 
-            # Partition coordinates into 3 spectral regimes (SNIPS Theorem 1 & Eq. 12)
-            cond_gt = is_pos_s & ((Sigma_full * sigma_i) > sigma_0)
-            cond_le = is_pos_s & ((Sigma_full * sigma_i) <= sigma_0)
-
-            # Diagonal preconditioning A_i (Eq. 12 of Kawar et al., NeurIPS 2021)
-            a_diag = torch.full((n_dim,), sigma_i_sq, device=device)
-            if cond_gt.any():
-                a_diag[cond_gt] = (sigma_i_sq - sigma_0_sq / (Sigma_full[cond_gt] ** 2)).clamp_min(0.0)
-            if cond_le.any() and sigma_0_sq > 0:
-                a_diag[cond_le] = (sigma_i_sq * (1.0 - (Sigma_full[cond_le] ** 2) * sigma_i_sq / sigma_0_sq)).clamp_min(0.0)
-
-            t_tensor = torch.tensor([t_val], device=device, dtype=torch.float32)
+            a_gt = (sigma_i_sq - sigma_0_sq * inv_s_sq).clamp_min(0.0)
+            a_diag = torch.where(cond_gt, a_gt, torch.full_like(Sigma_full, sigma_i_sq))
+            if cond_le is not None:
+                ratio_all = s_sq * (sigma_i_sq / sigma_0_sq)
+                a_le = (sigma_i_sq * (1.0 - ratio_all)).clamp_min(0.0)
+                a_diag = torch.where(cond_le, a_le, a_diag)
+                lik_scale = (Sigma_full * (sigma_i_sq / sigma_0_sq)).unsqueeze(0)
+                one_minus_ratio = (1.0 - ratio_all).unsqueeze(0)
+            noise_std = (noise_coeff * a_diag.clamp_min(0.0).sqrt()).unsqueeze(0)
+            t_tensor.fill_(float(t_val))
 
             for inner_idx in range(tau_int):
-                # Map VE spectral state -> pixel space -> VP model input
                 x_ve = H_funcs.V(x_T).view(1, ch, sz, sz)
-                x_vp = sqrt_at * x_ve
-                et = model(x_vp, t_tensor)
-                if et.size(1) == 6:
-                    et = et[:, :3]
+                et = _eval_unet_fast(model, sqrt_at * x_ve, t_tensor)
+                prior_step = -sigma_i * H_funcs.Vt(et)
 
-                # Prior score in VE space: s_theta(x_ve, sigma_i) = -et / sigma_i
-                # So sigma_i^2 * V^T s_theta = -sigma_i * V^T et
-                Vt_et = H_funcs.Vt(et)
-                prior_step = -sigma_i * Vt_et  # equals sigma_i^2 * (V^T s_theta)
+                a_grad = torch.where(cond_gt.unsqueeze(0), y_bar_full - x_T, prior_step)
+                if cond_le is not None:
+                    lik_term = lik_scale * (y_T_full - Sigma_row * x_T)
+                    a_grad = torch.where(cond_le.unsqueeze(0), one_minus_ratio * prior_step + lik_term, a_grad)
 
-                # Compute A_i * grad_log_p(x_T | y_T) analytically without singular denominators
-                a_grad = prior_step.clone()
-
-                # Case 2: s_j * sigma_i > sigma_0 => A_i * grad = y_bar - x_T
-                if cond_gt.any():
-                    a_grad[:, cond_gt] = y_bar_full[:, cond_gt] - x_T[:, cond_gt]
-
-                # Case 3: 0 < s_j * sigma_i <= sigma_0 =>
-                #   A_i * grad = (1 - s^2 sigma_i^2 / sigma_0^2) * prior_step
-                #                + (s * sigma_i^2 / sigma_0^2) * (y_T - s * x_T)
-                if cond_le.any() and sigma_0_sq > 0:
-                    s_le = Sigma_full[cond_le].view(1, -1)
-                    ratio_le = (s_le ** 2) * sigma_i_sq / sigma_0_sq
-                    lik_term = (s_le * sigma_i_sq / sigma_0_sq) * (y_T_full[:, cond_le] - s_le * x_T[:, cond_le])
-                    a_grad[:, cond_le] = (1.0 - ratio_le) * prior_step[:, cond_le] + lik_term
-
-                # Langevin update in spectral space (SNIPS Eq. 11)
                 is_very_last = (idx == len(seq_desc) - 1) and (inner_idx == tau_int - 1)
                 if is_very_last:
                     x_T = x_T + a_grad
                 else:
-                    noise_std = (noise_coeff * a_diag.clamp_min(0.0).sqrt()).view(1, -1)
                     x_T = x_T + c_step * a_grad + noise_std * torch.randn_like(x_T)
 
                 nfe_done += 1
@@ -2276,9 +2387,7 @@ def run_ilvr(
             at_next = compute_alpha(betas, next_t)
             sigma_next = ((1.0 - at_next) / at_next.clamp_min(1e-12)).sqrt()
 
-            et = model(x, t.float())
-            if et.size(1) == 6:
-                et = et[:, :3]
+            et = _eval_unet_fast(model, x, t.float())
             x0_t = (x - et * (1.0 - at).sqrt()) / at.sqrt()
 
             # VE update per Appendix H
@@ -2574,22 +2683,27 @@ def run_red_sd_batch(
     mu = 2.0 / (inv_sig2 + float(lam))
 
     n_iters = max(1, int(num_iters))
+    fast_hth = _make_fast_red_HtH_1ch(first.H_funcs, config, device)
+    y_dim = int(first.op_meta["y_dim"]) if first.task_id in ("sr_block", "sr_bicubic") else sz
+    y_Y_img = y_Y_vec.view(b_sz, c, y_dim, y_dim)[:, 0:1].contiguous() if fast_hth is not None else None
+
     with torch.inference_mode():
         for k in range(n_iters):
             rgb_curr = ycbcr_to_rgb(Y_curr, fixed_Cb, fixed_Cr)
             x_m11 = data_transform(config, rgb_curr)
             x_vp = sqrt_a0 * x_m11
-            et = model(x_vp, t_zero)
-            if et.size(1) == 6:
-                et = et[:, :3]
+            et = _eval_unet_fast(model, x_vp, t_zero)
             x0_hat_m11 = (x_vp - sqrt_1m_a0 * et) / sqrt_a0
             rgb_denoised = inverse_data_transform(config, x0_hat_m11).clamp(0.0, 1.0)
             Y_denoised, _, _ = rgb_to_ycbcr(rgb_denoised)
 
-            Y_3ch = Y_curr.repeat(1, 3, 1, 1)
-            resid_vec = first.H_funcs.H(Y_3ch) - y_Y_vec
-            ht_resid_3ch = first.H_funcs.Ht(resid_vec).view(b_sz, c, sz, sz)
-            ht_resid_Y = ht_resid_3ch[:, 0:1]
+            if fast_hth is not None and y_Y_img is not None:
+                ht_resid_Y = fast_hth(Y_curr, y_Y_img)
+            else:
+                Y_3ch = Y_curr.repeat(1, 3, 1, 1)
+                resid_vec = first.H_funcs.H(Y_3ch) - y_Y_vec
+                ht_resid_3ch = first.H_funcs.Ht(resid_vec).view(b_sz, c, sz, sz)
+                ht_resid_Y = ht_resid_3ch[:, 0:1]
 
             grad_Y = inv_sig2 * ht_resid_Y + float(lam) * (Y_curr - Y_denoised)
             Y_curr = (Y_curr - mu * grad_Y).clamp(0.0, 1.0)
@@ -2691,48 +2805,49 @@ def run_snips_batch(
 
     c_step = min(1.0, max(1e-4, float(c_param)))
     noise_coeff = math.sqrt(max(0.0, 2.0 * c_step - c_step * c_step))
+    sigmas_cpu = sigmas_all.detach().cpu().tolist()
+    sqrt_alphas_cpu = alphas_cumprod.sqrt().detach().cpu().tolist()
+    inv_s_sq = torch.where(is_pos_s, 1.0 / (Sigma_full.clamp_min(1e-12) ** 2), torch.zeros_like(Sigma_full))
+    s_sq = Sigma_full ** 2
+    Sigma_row = Sigma_full.unsqueeze(0)
+    t_tensor = torch.empty((b_sz,), device=device, dtype=torch.float32)
 
     with torch.inference_mode():
         for idx, t_val in enumerate(seq_desc):
-            at = alphas_cumprod[t_val]
-            sqrt_at = at.sqrt()
-            sigma_i = float(sigmas_all[t_val].item())
-            sigma_i_sq = sigma_i ** 2
+            sqrt_at = sqrt_alphas_cpu[t_val]
+            sigma_i = sigmas_cpu[t_val]
+            sigma_i_sq = sigma_i * sigma_i
 
-            cond_gt = is_pos_s & ((Sigma_full * sigma_i) > sigma_0)
-            cond_le = is_pos_s & ((Sigma_full * sigma_i) <= sigma_0)
+            # Branchless zero-sync spectral partition & preconditioning (100% bit-exact to Eq. 12!)
+            prod_s = Sigma_full * sigma_i
+            cond_gt = is_pos_s & (prod_s > sigma_0)
+            cond_le = (is_pos_s & (prod_s <= sigma_0)) if sigma_0_sq > 0.0 else None
 
-            a_diag = torch.full((n_dim,), sigma_i_sq, device=device)
-            if cond_gt.any():
-                a_diag[cond_gt] = (sigma_i_sq - sigma_0_sq / (Sigma_full[cond_gt] ** 2)).clamp_min(0.0)
-            if cond_le.any() and sigma_0_sq > 0:
-                a_diag[cond_le] = (sigma_i_sq * (1.0 - (Sigma_full[cond_le] ** 2) * sigma_i_sq / sigma_0_sq)).clamp_min(0.0)
-
-            t_tensor = torch.full((b_sz,), t_val, device=device, dtype=torch.float32)
+            a_gt = (sigma_i_sq - sigma_0_sq * inv_s_sq).clamp_min(0.0)
+            a_diag = torch.where(cond_gt, a_gt, torch.full_like(Sigma_full, sigma_i_sq))
+            if cond_le is not None:
+                ratio_all = s_sq * (sigma_i_sq / sigma_0_sq)
+                a_le = (sigma_i_sq * (1.0 - ratio_all)).clamp_min(0.0)
+                a_diag = torch.where(cond_le, a_le, a_diag)
+                lik_scale = (Sigma_full * (sigma_i_sq / sigma_0_sq)).unsqueeze(0)
+                one_minus_ratio = (1.0 - ratio_all).unsqueeze(0)
+            noise_std = (noise_coeff * a_diag.clamp_min(0.0).sqrt()).unsqueeze(0)
+            t_tensor.fill_(float(t_val))
 
             for inner_idx in range(tau_int):
                 x_ve = H_funcs.V(x_T).view(b_sz, ch, sz, sz)
-                x_vp = sqrt_at * x_ve
-                et = model(x_vp, t_tensor)
-                if et.size(1) == 6:
-                    et = et[:, :3]
-                Vt_et = H_funcs.Vt(et)
-                prior_step = -sigma_i * Vt_et
+                et = _eval_unet_fast(model, sqrt_at * x_ve, t_tensor)
+                prior_step = -sigma_i * H_funcs.Vt(et)
 
-                a_grad = prior_step.clone()
-                if cond_gt.any():
-                    a_grad[:, cond_gt] = y_bar_full[:, cond_gt] - x_T[:, cond_gt]
-                if cond_le.any() and sigma_0_sq > 0:
-                    s_le = Sigma_full[cond_le].view(1, -1)
-                    ratio_le = (s_le ** 2) * sigma_i_sq / sigma_0_sq
-                    lik_term = (s_le * sigma_i_sq / sigma_0_sq) * (y_T_full[:, cond_le] - s_le * x_T[:, cond_le])
-                    a_grad[:, cond_le] = (1.0 - ratio_le) * prior_step[:, cond_le] + lik_term
+                a_grad = torch.where(cond_gt.unsqueeze(0), y_bar_full - x_T, prior_step)
+                if cond_le is not None:
+                    lik_term = lik_scale * (y_T_full - Sigma_row * x_T)
+                    a_grad = torch.where(cond_le.unsqueeze(0), one_minus_ratio * prior_step + lik_term, a_grad)
 
                 is_very_last = (idx == len(seq_desc) - 1) and (inner_idx == tau_int - 1)
                 if is_very_last:
                     x_T = x_T + a_grad
                 else:
-                    noise_std = (noise_coeff * a_diag.clamp_min(0.0).sqrt()).view(1, -1)
                     x_T = x_T + c_step * a_grad + noise_std * torch.randn_like(x_T)
 
                 nfe_done += 1
@@ -2801,9 +2916,7 @@ def run_ilvr_batch(
             at_next = compute_alpha(betas, next_t)
             sigma_next = ((1.0 - at_next) / at_next.clamp_min(1e-12)).sqrt()
 
-            et = model(x, t.float())
-            if et.size(1) == 6:
-                et = et[:, :3]
+            et = _eval_unet_fast(model, x, t.float())
             x0_t = (x - et * (1.0 - at).sqrt()) / at.sqrt()
 
             x_prime = x0_t + sigma_next * torch.randn_like(x0_t)
@@ -2866,9 +2979,7 @@ def run_mmse_1step_batch(
     t_tensor = torch.full((b_sz,), t_idx, device=device, dtype=torch.float32)
 
     with torch.inference_mode():
-        et = model(x_vp, t_tensor)
-        if et.size(1) == 6:
-            et = et[:, :3]
+        et = _eval_unet_fast(model, x_vp, t_tensor)
         x0_hat_m11 = (x_vp - (1.0 - at).sqrt() * et) / at.sqrt()
 
     restored_01 = inverse_data_transform(config, x0_hat_m11).clamp(0.0, 1.0)

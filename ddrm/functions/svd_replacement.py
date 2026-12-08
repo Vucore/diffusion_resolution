@@ -201,34 +201,33 @@ class SuperResolution(H_functions):
         self.Vt_small = self.V_small.transpose(0, 1)
 
     def V(self, vec):
-        #reorder the vector back into patches (because singulars are ordered descendingly)
-        temp = vec.clone().reshape(vec.shape[0], -1)
-        patches = torch.zeros(vec.shape[0], self.channels, self.y_dim**2, self.ratio**2, device=vec.device)
-        patches[:, :, :, 0] = temp[:, :self.channels * self.y_dim**2].view(vec.shape[0], self.channels, -1)
-        for idx in range(self.ratio**2-1):
-            patches[:, :, :, idx+1] = temp[:, (self.channels*self.y_dim**2+idx)::self.ratio**2-1].view(vec.shape[0], self.channels, -1)
-        #multiply each patch by the small V
-        patches = torch.matmul(self.V_small, patches.reshape(-1, self.ratio**2, 1)).reshape(vec.shape[0], self.channels, -1, self.ratio**2)
-        #repatch the patches into an image
-        patches_orig = patches.reshape(vec.shape[0], self.channels, self.y_dim, self.y_dim, self.ratio, self.ratio)
+        # Vectorized zero-loop patch reorder (bit-identical to original stride-slice loop)
+        b = vec.shape[0]
+        n_top = self.channels * self.y_dim**2
+        r2 = self.ratio**2
+        temp = vec.reshape(b, -1)
+        head = temp[:, :n_top].reshape(b, self.channels, self.y_dim**2, 1)
+        tail = temp[:, n_top:].reshape(b, self.channels, self.y_dim**2, r2 - 1)
+        patches = torch.cat((head, tail), dim=-1)
+        # multiply each patch by the small V
+        patches = torch.matmul(self.V_small, patches.reshape(-1, r2, 1)).reshape(b, self.channels, -1, r2)
+        # repatch the patches into an image
+        patches_orig = patches.reshape(b, self.channels, self.y_dim, self.y_dim, self.ratio, self.ratio)
         recon = patches_orig.permute(0, 1, 2, 4, 3, 5).contiguous()
-        recon = recon.reshape(vec.shape[0], self.channels * self.img_dim ** 2)
-        return recon
+        return recon.reshape(b, self.channels * self.img_dim ** 2)
 
     def Vt(self, vec):
-        #extract flattened patches
-        patches = vec.clone().reshape(vec.shape[0], self.channels, self.img_dim, self.img_dim)
+        # Extract flattened patches and multiply by small V transposed
+        b = vec.shape[0]
+        r2 = self.ratio**2
+        patches = vec.reshape(b, self.channels, self.img_dim, self.img_dim)
         patches = patches.unfold(2, self.ratio, self.ratio).unfold(3, self.ratio, self.ratio)
-        unfold_shape = patches.shape
-        patches = patches.contiguous().reshape(vec.shape[0], self.channels, -1, self.ratio**2)
-        #multiply each by the small V transposed
-        patches = torch.matmul(self.Vt_small, patches.reshape(-1, self.ratio**2, 1)).reshape(vec.shape[0], self.channels, -1, self.ratio**2)
-        #reorder the vector to have the first entry first (because singulars are ordered descendingly)
-        recon = torch.zeros(vec.shape[0], self.channels * self.img_dim**2, device=vec.device)
-        recon[:, :self.channels * self.y_dim**2] = patches[:, :, :, 0].view(vec.shape[0], self.channels * self.y_dim**2)
-        for idx in range(self.ratio**2-1):
-            recon[:, (self.channels*self.y_dim**2+idx)::self.ratio**2-1] = patches[:, :, :, idx+1].view(vec.shape[0], self.channels * self.y_dim**2)
-        return recon
+        patches = patches.contiguous().reshape(b, self.channels, -1, r2)
+        patches = torch.matmul(self.Vt_small, patches.reshape(-1, r2, 1)).reshape(b, self.channels, -1, r2)
+        # Vectorized reorder (bit-identical to original stride-slice loop)
+        head = patches[:, :, :, 0].reshape(b, -1)
+        tail = patches[:, :, :, 1:].reshape(b, -1)
+        return torch.cat((head, tail), dim=1)
 
     def U(self, vec):
         return self.U_small[0, 0] * vec.clone().reshape(vec.shape[0], -1)

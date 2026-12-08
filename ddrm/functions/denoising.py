@@ -75,12 +75,29 @@ def efficient_generalized_steps(
             at = compute_alpha(b, t.long())
             at_next = compute_alpha(b, next_t.long())
             xt = xs[-1].to(x.device)
+            use_bf16 = xt.is_cuda and torch.cuda.is_bf16_supported()
+            xt_in = xt.to(memory_format=torch.channels_last) if use_bf16 else xt
             if cls_fn is None and classes is None:
-                et = model(xt, t)
+                if use_bf16:
+                    with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+                        et = model(xt_in, t)
+                    et = et.float()
+                else:
+                    et = model(xt, t)
             elif cls_fn is None and classes is not None:
-                et = model(xt, t, classes)
+                if use_bf16:
+                    with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+                        et = model(xt_in, t, classes)
+                    et = et.float()
+                else:
+                    et = model(xt, t, classes)
             else:
-                et = model(xt, t, classes)
+                if use_bf16:
+                    with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+                        et = model(xt_in, t, classes)
+                    et = et.float()
+                else:
+                    et = model(xt, t, classes)
                 if et.size(1) == 6:
                     et = et[:, :3]
                 et = et - (1 - at).sqrt()[0, 0, 0, 0] * cls_fn(xt, t, classes)
@@ -90,12 +107,9 @@ def efficient_generalized_steps(
             
             x0_t = (xt - et * (1 - at).sqrt()) / at.sqrt()
 
-            #variational inference conditioned on y
+            #variational inference conditioned on y (strictly FP32)
             sigma = (1 - at).sqrt()[0, 0, 0, 0] / at.sqrt()[0, 0, 0, 0]
             sigma_next = (1 - at_next).sqrt()[0, 0, 0, 0] / at_next.sqrt()[0, 0, 0, 0]
-            xt_mod = xt / at.sqrt()[0, 0, 0, 0]
-            V_t_x = H_funcs.Vt(xt_mod)
-            SVt_x = (V_t_x * Sigma)[:, :U_t_y.shape[1]]
             V_t_x0 = H_funcs.Vt(x0_t)
             SVt_x0 = (V_t_x0 * Sigma)[:, :U_t_y.shape[1]]
 
