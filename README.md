@@ -1,5 +1,21 @@
 # ✨ AI Diffusion Studio — Khôi phục ảnh (DDRM) & Sinh ảnh (DDIM / DDPM)
 
+## Thông tin học phần & Nhóm thực hiện
+
+- **Tên học phần:** Hệ thống thông minh
+- **Lớp học phần:** `22Nh15`
+- **Tên đề tài:** Phục hồi ảnh suy giảm không cần huấn luyện lại mô hình dựa trên mô hình khuếch tán khử nhiễu
+- **Bài báo gốc:** *Denoising Diffusion Restoration Models (DDRM)* — Bahjat Kawar, Michael Elad, Stefano Ermon, Jiaming Song (NeurIPS 2022)
+
+### Danh sách thành viên nhóm
+
+| STT | Họ và tên | MSSV | GitHub |
+| :---: | :--- | :---: | :--- |
+| 1 | Nguyễn Hữu Minh Vũ | `102220049` | [@Vucore](https://github.com/Vucore) |
+| 2 | Hồ Nguyễn Thế Vinh | `102220046` | — |
+
+---
+
 Ứng dụng web tương tác (**Streamlit + PyTorch**) và hệ thống đánh giá quy mô lớn trên **Modal Cloud GPU (NVIDIA L4)** cho bài toán khôi phục ảnh tuyến tính không cần huấn luyện lại (**DDRM**) và so sánh **7 phương pháp** trên **9 tác vụ** ở độ phân giải khuôn mặt $64 \times 64$, kèm tab đối chiếu sinh ảnh **DDIM vs DDPM**.
 
 ---
