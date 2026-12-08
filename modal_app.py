@@ -35,7 +35,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 import modal
 
@@ -288,13 +288,14 @@ def web_ui():
 
 @app.function(
     gpu=GPU_TYPE,
+    cpu=4.0,  # 4 vCPUs prevent Python dispatch / autograd bottleneck during multi-stream DGP
     volumes={"/vol": vol},
-    timeout=14400,  # up to 4 hours for full multi-method 3,000-image sweeps
+    timeout=28800,  # up to 8 hours for heavy 1,000-3,000 image GPU runs
 )
 def run_batch(
     task: str = "sr_block",
     dataset: str = "ffhq",
-    methods: str = "all",
+    methods: str = "nodgp",
     n_images: int = 0,
     batch_size: int = 128,
     sigma_y: float = -1.0,
@@ -309,6 +310,7 @@ def run_batch(
     dgp_steps: int = 600,
     dgp_d_weight: float = 0.5,
     dgp_finetune_g: bool = True,
+    dgp_workers: int = 0,
     allow_dgp_celeba: bool = False,
     seed: int = 1234,
     preview_limit: int = 8,
@@ -317,7 +319,7 @@ def run_batch(
     Runs a full reproducible evaluation on GPU and commits CSV/JSON/PNG/ZIP directly to `/vol/results/`.
       - task: sr_block | sr_bicubic | deblur_uni | deblur_aniso | deblur_gauss | inpainting | color | deno | cs
       - dataset: ffhq (/vol/Test) | celeba (/vol/celeba_hq_64) | or custom directory path inside /vol
-      - methods: 'all' (all valid methods for task; auto-skips DGP on celeba) | 'fast' (no SNIPS/DGP) | comma list
+      - methods: 'nodgp' (default: all valid methods except DGP) | 'all' (includes DGP; auto-skips on celeba) | 'fast' (no SNIPS/DGP) | comma list
       - red_steps: 0 = auto (100 for SR, 500 for Deblurring)
       - n_images: 0 = ALL images in the dataset; or specify e.g. 1000
     """
@@ -375,6 +377,10 @@ def run_batch(
         config = _dict2ns(yaml.safe_load(f))
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if device.type == "cuda":
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
+        torch.backends.cudnn.benchmark = True
     image_size = int(config.data.image_size)
 
     # Resolve dataset directory
@@ -409,9 +415,11 @@ def run_batch(
     # Resolve auto RED-SD steps (100 for SR, 500 for Deblurring)
     eff_red_steps = int(red_steps) if int(red_steps) > 0 else (100 if task.startswith("sr") else 500)
 
-    # Parse requested methods: "all" | "fast" | explicit comma-separated list
+    # Parse requested methods: "nodgp" (default) | "all" (with DGP) | "fast" (no SNIPS/DGP) | comma list
     m_mode = methods.strip().lower()
-    if m_mode == "all":
+    if m_mode == "nodgp":
+        req_methods = [m for m in get_ordered_methods_for_task(task, include_extensions=True) if m != "dgp"]
+    elif m_mode == "all":
         req_methods = get_ordered_methods_for_task(task, include_extensions=True)
         if dataset.lower() == "celeba" and not allow_dgp_celeba and "dgp" in req_methods:
             req_methods = [m for m in req_methods if m != "dgp"]
@@ -424,6 +432,12 @@ def run_batch(
     valid_methods = [m for m in req_methods if m in METHOD_CATALOG and task in METHOD_CATALOG[m]["supported_tasks"]]
     if not valid_methods:
         raise ValueError(f"No valid methods for task `{task}` from `{req_methods}`.")
+    if dataset.lower() == "celeba" and "dgp" in valid_methods and not allow_dgp_celeba:
+        print(
+            "  [Cảnh báo] Đang chạy `dgp` trên `celeba` trong khi `diffusion-stylegan2-celeba.pkl` "
+            "được huấn luyện trên CelebA (nguy cơ lộ dữ liệu huấn luyện). Khuyến nghị chỉ đánh giá DGP trên `ffhq`.",
+            flush=True,
+        )
 
     # Load required checkpoints once onto GPU
     needs_diff = any(METHOD_CATALOG[m]["needs_diffusion"] for m in valid_methods)
@@ -455,6 +469,18 @@ def run_batch(
     actual_cond = f"{ds_label} ({n_total:,} ảnh) · ckpt_708000.pth · {str(device).upper()}"
 
     with tempfile.TemporaryDirectory(prefix="modal_eval_") as stream_root:
+        import time as _time
+
+        def _fmt_dur(sec: float) -> str:
+            sec_i = int(round(max(0.0, sec)))
+            h, rem = divmod(sec_i, 3600)
+            m, s = divmod(rem, 60)
+            if h > 0:
+                return f"{h}h{m:02d}m{s:02d}s"
+            if m > 0:
+                return f"{m}m{s:02d}s"
+            return f"{sec:.1f}s"
+
         orig_dir = os.path.join(stream_root, "orig")
         job_dirs = {m: os.path.join(stream_root, f"m_{m}") for m in valid_methods}
         if run_dist:
@@ -462,7 +488,11 @@ def run_batch(
             for d in job_dirs.values():
                 os.makedirs(d, exist_ok=True)
 
-        for chunk_start in range(0, n_total, eff_batch):
+        total_chunks = (n_total + eff_batch - 1) // eff_batch
+        t_task_start = _time.perf_counter()
+
+        for chunk_idx, chunk_start in enumerate(range(0, n_total, eff_batch), start=1):
+            t_chunk0 = _time.perf_counter()
             chunk_files = all_imgs[chunk_start : chunk_start + eff_batch]
             chunk_meas = []
             chunk_rows = []
@@ -494,9 +524,49 @@ def run_batch(
                 else:
                     chunk_rows.append(None)
 
-            print(f"  Chunk {chunk_start + 1}-{chunk_start + len(chunk_files)}/{n_total:,}...")
-            for mid in valid_methods:
+            elapsed_so_far = _time.perf_counter() - t_task_start
+            pct_start = 100.0 * chunk_start / float(n_total)
+            pct_end = 100.0 * (chunk_start + len(chunk_files)) / float(n_total)
+            eta_txt = ""
+            if chunk_start > 0:
+                rem_sec = elapsed_so_far * (n_total - chunk_start) / float(chunk_start)
+                eta_txt = f" | Đã chạy: {_fmt_dur(elapsed_so_far)} | Dự kiến còn: ~{_fmt_dur(rem_sec)}"
+            print(
+                f"\n[{task} | {ds_label}] Chunk {chunk_idx}/{total_chunks} "
+                f"(ảnh {chunk_start + 1}–{chunk_start + len(chunk_files)}/{n_total:,} · {pct_start:.0f}%→{pct_end:.0f}%){eta_txt}",
+                flush=True,
+            )
+
+            n_methods = len(valid_methods)
+            for m_i_idx, mid in enumerate(valid_methods, start=1):
+                _t_m0 = _time.perf_counter()
                 job_seed = int(seed) + chunk_start
+                m_lbl = display_map[mid]
+                print(f"  ▶ [{m_i_idx}/{n_methods}] Đang chạy {m_lbl} trên {len(chunk_meas)} ảnh...", flush=True)
+
+                last_pct_logged = [-1]
+
+                def _step_log_cb(step_i: int, step_n: int, _lbl=m_lbl, _t0=_t_m0, _last=last_pct_logged):
+                    pct = int((100 * step_i) // max(1, step_n))
+                    bucket = (pct // 25) * 25
+                    if bucket >= 25 and bucket > _last[0] and step_i < step_n:
+                        _last[0] = bucket
+                        dt = _time.perf_counter() - _t0
+                        eta_m = dt * (step_n - step_i) / max(1, step_i)
+                        print(f"      ↳ {_lbl}: bước {step_i}/{step_n} ({pct}%) · {_fmt_dur(dt)} · còn ~{_fmt_dur(eta_m)}", flush=True)
+
+                def _dgp_img_log_cb(done_i: int, tot_i: int, dt: float, _lbl=m_lbl):
+                    stride = max(1, min(16, tot_i // 4 if tot_i >= 4 else 1))
+                    if done_i % stride == 0 or done_i == tot_i:
+                        sec_per_img = dt / max(1, done_i)
+                        rem = sec_per_img * (tot_i - done_i)
+                        pct = 100.0 * done_i / float(tot_i)
+                        print(
+                            f"      ↳ {_lbl}: ảnh {done_i}/{tot_i} ({pct:.0f}%) · {sec_per_img:.2f}s/ảnh · "
+                            f"đã chạy {_fmt_dur(dt)} · còn ~{_fmt_dur(rem)} trong chunk",
+                            flush=True,
+                        )
+
                 if mid == "baseline":
                     mres_list = [run_baseline(m_i, config, task_params, seed=job_seed) for m_i in chunk_meas]
                     used_ckpt = "Không dùng"
@@ -515,13 +585,13 @@ def run_batch(
                 elif mid == "red_sd":
                     mres_list = run_red_sd_batch(
                         chunk_meas, diff_model, config, device,
-                        num_iters=eff_red_steps, lam=float(red_lambda), seed=job_seed,
+                        num_iters=eff_red_steps, lam=float(red_lambda), seed=job_seed, progress_cb=_step_log_cb,
                     )
                     used_ckpt = "ckpt_708000.pth"
                 elif mid == "snips":
                     mres_list = run_snips_batch(
                         chunk_meas, diff_model, config, device,
-                        timesteps=int(snips_steps), tau=1, c_param=float(snips_c), seed=job_seed,
+                        timesteps=int(snips_steps), tau=1, c_param=float(snips_c), seed=job_seed, progress_cb=_step_log_cb,
                     )
                     used_ckpt = "ckpt_708000.pth"
                 elif mid == "dgp":
@@ -529,11 +599,14 @@ def run_batch(
                         chunk_meas, gan_bundle, config, device,
                         total_nfes=int(dgp_steps), d_loss_weight=float(dgp_d_weight),
                         finetune_g=bool(dgp_finetune_g), seed=job_seed,
+                        image_cb=_dgp_img_log_cb, num_workers=int(dgp_workers),
                     )
                     used_ckpt = "diffusion-stylegan2-celeba.pkl"
                 else:
                     raise ValueError(mid)
 
+                chunk_psnrs: List[float] = []
+                chunk_ssims: List[float] = []
                 for loc_i, (sm, mres, re_dict) in enumerate(zip(chunk_meas, mres_list, chunk_rows)):
                     g_idx = chunk_start + loc_i
                     if run_dist:
@@ -541,6 +614,8 @@ def run_batch(
 
                     psnr_v = compute_psnr(mres.restored_01, sm.clean_01)
                     ssim_v = compute_ssim(mres.restored_01, sm.clean_01)
+                    chunk_psnrs.append(psnr_v)
+                    chunk_ssims.append(ssim_v)
                     s_per_it = round(mres.elapsed_sec / mres.nfes, 5) if mres.nfes > 0 else None
                     miss_psnr, miss_mse, miss_mae = None, None, None
                     if task == "inpainting":
@@ -553,7 +628,7 @@ def run_batch(
                         "task_name": TASK_CATALOG[task]["name"],
                         "H_config": sm.op_meta["summary"],
                         "method_id": mid,
-                        "method_display": display_map[mid],
+                        "method_display": m_lbl,
                         "actual_condition": actual_cond,
                         "sigma_y_01": sm.sigma_y_01,
                         "sigma_0_m11": sm.sigma_0_m11,
@@ -574,7 +649,7 @@ def run_batch(
                     if re_dict is not None:
                         re_dict["method_entries"].append({
                             "method_id": mid,
-                            "name": display_map[mid],
+                            "name": m_lbl,
                             "pil": tensor01_to_pil(mres.restored_01),
                             "psnr": psnr_v,
                             "ssim": ssim_v,
@@ -583,18 +658,40 @@ def run_batch(
                             "seed": job_seed,
                         })
 
+                dt_m = _time.perf_counter() - _t_m0
+                avg_p = sum(chunk_psnrs) / max(1, len(chunk_psnrs))
+                avg_s = sum(chunk_ssims) / max(1, len(chunk_ssims))
+                print(
+                    f"  ✓ Xong {m_lbl}: {_fmt_dur(dt_m)} ({dt_m / max(1, len(chunk_meas)):.3f}s/ảnh) | "
+                    f"PSNR TB chunk = {avg_p:.2f} dB · SSIM = {avg_s:.4f}",
+                    flush=True,
+                )
+
+            print(
+                f"  ==> Hoàn tất Chunk {chunk_idx}/{total_chunks} trong {_fmt_dur(_time.perf_counter() - t_chunk0)} "
+                f"(tổng tiến độ {task}: {chunk_start + len(chunk_files):,}/{n_total:,} ảnh · {pct_end:.0f}%)",
+                flush=True,
+            )
+
             for re_dict in chunk_rows:
                 if re_dict is not None:
                     image_rows.append(re_dict)
 
         if run_dist:
+            print(f"\n[{task}] 📏 Đang tính KID & FID (`torch-fidelity` trên {n_total:,} ảnh)...", flush=True)
             for mid in valid_methods:
-                print(f"  Computing torch-fidelity KID/FID for {display_map[mid]}...")
-                dist_metrics_by_display[display_map[mid]] = compute_distribution_metrics_from_dirs(
+                _t_d0 = _time.perf_counter()
+                dm = compute_distribution_metrics_from_dirs(
                     orig_dir=orig_dir,
                     rest_dir=job_dirs[mid],
                     n_images=n_total,
                     use_cuda=torch.cuda.is_available(),
+                )
+                dist_metrics_by_display[display_map[mid]] = dm
+                print(
+                    f"  ✓ KID/FID [{display_map[mid]}]: KID={dm.get('kid_x1e3')} · FID={dm.get('fid')} "
+                    f"({_fmt_dur(_time.perf_counter() - _t_d0)})",
+                    flush=True,
                 )
 
     per_image_df = build_per_image_dataframe(records)
@@ -619,7 +716,8 @@ def run_batch(
     zip_bytes = build_report_zip_bytes(per_image_df, summary_df, config_payload, comp_png, image_rows)
 
     sig_tag = "0" if abs(float(task_params.get("sigma_y", 0.0))) < 1e-9 else f"{float(task_params.get('sigma_y', 0.0)):g}"
-    out_dir = f"/vol/results/{task}_sig{sig_tag}_{dataset}_{n_total}imgs_{ts_tag}"
+    m_tag = "dgp" if valid_methods == ["dgp"] else ("nodgp" if "dgp" not in valid_methods else "all")
+    out_dir = f"/vol/results/{task}_sig{sig_tag}_{dataset}_{n_total}imgs_{m_tag}_{ts_tag}"
     os.makedirs(out_dir, exist_ok=True)
     per_image_df.to_csv(os.path.join(out_dir, "per_image_metrics.csv"), index=False, encoding="utf-8-sig")
     summary_df.to_csv(os.path.join(out_dir, "task_summary.csv"), index=False, encoding="utf-8-sig")
@@ -631,29 +729,24 @@ def run_batch(
         f.write(zip_bytes)
     vol.commit()
 
-    print("\n=== SUMMARY TABLE (Rows = Methods × Columns = Metrics) ===")
-    print(summary_df.to_string(index=False))
-    print(f"\nSaved full report -> {out_dir} (pull locally with: modal volume get {VOLUME_NAME} /results ./modal_results)")
+    print(f"\n=== BẢNG TỔNG HỢP [{task} | {ds_label} | N={n_total:,}] ===", flush=True)
+    print(summary_df.to_string(index=False), flush=True)
+    print(f"\n💾 Đã lưu báo cáo -> {out_dir}", flush=True)
     return out_dir
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 4. CPU HELPER: MERGE ALL COMPLETED TASK SUMMARIES INTO ONE MASTER CSV
+# 4. CPU HELPER: MERGE ALL RUNS (INCLUDING SEPARATE NON-DGP + DGP RUNS!)
 # ─────────────────────────────────────────────────────────────────────────────
 
-@app.function(
-    volumes={"/vol": vol},
-    timeout=300,
-)
-def merge_results():
-    """Combines all `/vol/results/*/task_summary.csv` into `/vol/results/ALL_TASKS_SUMMARY.csv`."""
+def _merge_results_dir_local(res_root: str) -> Tuple[str, str]:
+    """
+    Pure helper (also unit-testable locally) that merges all `*/task_summary.csv` into:
+      1) ALL_TASKS_SUMMARY.csv         (full history of every run)
+      2) COMBINED_BY_TASK_SUMMARY.csv  (deduplicated unified table per (dataset, task, sigma_y, N)
+                                        combining non-DGP runs + separate DGP runs into one table!)
+    """
     import pandas as pd
-
-    vol.reload()
-    res_root = "/vol/results"
-    if not os.path.isdir(res_root):
-        print("No /vol/results directory found yet.")
-        return
 
     frames = []
     for entry in sorted(os.listdir(res_root)):
@@ -668,26 +761,74 @@ def merge_results():
             with open(cfg_path, "r", encoding="utf-8") as f:
                 meta = json.load(f)
         tp = meta.get("task_params", {})
-        df.insert(0, "Thư mục chạy", entry)
-        df.insert(1, "Bộ dữ liệu", meta.get("dataset") or meta.get("dataset_label", ""))
-        df.insert(2, "Tác vụ", meta.get("task_id", ""))
-        df.insert(3, "Nhiễu σ_y", tp.get("sigma_y", ""))
+        ts_val = str(meta.get("timestamp", entry)).replace("-", "").replace(":", "")
+        raw_sig = tp.get("sigma_y", None)
+        if raw_sig is None or raw_sig == "":
+            sig_norm: Any = ""
+        else:
+            try:
+                sig_norm = round(float(raw_sig), 6)
+            except (TypeError, ValueError):
+                sig_norm = str(raw_sig)
+        df.insert(0, "Thời điểm", ts_val)
+        df.insert(1, "Thư mục chạy", entry)
+        df.insert(2, "Bộ dữ liệu", meta.get("dataset") or meta.get("dataset_label", ""))
+        df.insert(3, "Tác vụ", meta.get("task_id", ""))
+        df.insert(4, "Nhiễu σ_y", sig_norm)
         frames.append(df)
 
     if not frames:
-        print("No task_summary.csv files found in /vol/results.")
-        return
+        return "", ""
 
     merged = pd.concat(frames, ignore_index=True)
-    out_csv = os.path.join(res_root, "ALL_TASKS_SUMMARY.csv")
-    merged.to_csv(out_csv, index=False, encoding="utf-8-sig")
+    merged = merged.sort_values(by=["Bộ dữ liệu", "Tác vụ", "Nhiễu σ_y", "Số ảnh", "Thời điểm"], kind="stable")
+    all_csv = os.path.join(res_root, "ALL_TASKS_SUMMARY.csv")
+    merged.to_csv(all_csv, index=False, encoding="utf-8-sig")
+
+    # Deduplicate by (Bộ dữ liệu, Tác vụ, Nhiễu σ_y, Số ảnh, Phương pháp), keeping the LATEST run
+    dedup_keys = ["Bộ dữ liệu", "Tác vụ", "Nhiễu σ_y", "Số ảnh", "Phương pháp"]
+    combined = merged.drop_duplicates(subset=dedup_keys, keep="last").copy()
+    task_rank = {
+        "sr_block": 0, "sr_bicubic": 1, "deblur_uni": 2, "deblur_aniso": 3,
+        "deblur_gauss": 4, "inpainting": 5, "color": 6, "deno": 7, "cs": 8,
+    }
+    combined["_tr"] = combined["Tác vụ"].map(lambda x: task_rank.get(str(x), 99))
+    combined["_nf"] = pd.to_numeric(combined["NFEs"], errors="coerce").fillna(-1)
+    combined = combined.sort_values(by=["Bộ dữ liệu", "_tr", "Nhiễu σ_y", "Số ảnh", "_nf"], kind="stable")
+    combined = combined.drop(columns=["_tr", "_nf", "Thời điểm"])
+    comb_csv = os.path.join(res_root, "COMBINED_BY_TASK_SUMMARY.csv")
+    combined.to_csv(comb_csv, index=False, encoding="utf-8-sig")
+    return all_csv, comb_csv
+
+
+@app.function(
+    volumes={"/vol": vol},
+    timeout=300,
+)
+def merge_results():
+    """Combines all `/vol/results/*/task_summary.csv` (including separate non-DGP + DGP runs) into unified CSVs."""
+    import pandas as pd
+
+    vol.reload()
+    res_root = "/vol/results"
+    if not os.path.isdir(res_root):
+        print("Chưa có thư mục /vol/results.")
+        return
+
+    all_csv, comb_csv = _merge_results_dir_local(res_root)
+    if not all_csv:
+        print("Chưa tìm thấy file task_summary.csv nào trong /vol/results.")
+        return
+
     vol.commit()
-    print(f"Merged {len(frames)} runs ({len(merged)} rows) -> {out_csv}")
-    print(merged.to_string(index=False))
+    comb_df = pd.read_csv(comb_csv)
+    print(f"✅ Đã gộp toàn bộ kết quả -> {all_csv}")
+    print(f"✅ Bảng đối sánh hợp nhất (tự ghép lượt không-DGP + lượt DGP theo từng tác vụ) -> {comb_csv}")
+    print(comb_df.to_string(index=False))
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 5. CLOUD ORCHESTRATOR: RUN ALL 9 (OR 13) TASKS ON MODAL (SURVIVES --detach)
+# 5. CLOUD ORCHESTRATOR: RUN 9-TASK / DGP-7 / FULL-13 SUITES (SURVIVES --detach)
 # ─────────────────────────────────────────────────────────────────────────────
 
 SUITE_9TASKS = [
@@ -700,6 +841,16 @@ SUITE_9TASKS = [
     ("color", 0.0),
     ("deno", 0.75),
     ("cs", 0.0),
+]
+
+SUITE_DGP7 = [
+    ("sr_block", 0.05),
+    ("sr_bicubic", 0.0),
+    ("deblur_uni", 0.05),
+    ("deblur_aniso", 0.0),
+    ("deblur_gauss", 0.0),
+    ("inpainting", 0.0),
+    ("color", 0.0),
 ]
 
 SUITE_FULL13 = [
@@ -718,39 +869,77 @@ SUITE_FULL13 = [
     ("cs", 0.0),
 ]
 
+SUITE_DGP11 = [
+    ("sr_block", 0.0),
+    ("sr_block", 0.05),
+    ("sr_bicubic", 0.0),
+    ("sr_bicubic", 0.05),
+    ("deblur_uni", 0.0),
+    ("deblur_uni", 0.05),
+    ("deblur_aniso", 0.0),
+    ("deblur_aniso", 0.05),
+    ("deblur_gauss", 0.0),
+    ("inpainting", 0.0),
+    ("color", 0.0),
+]
+
 
 @app.function(
     volumes={"/vol": vol},
-    timeout=28800,  # CPU orchestrator up to 8 hours; GPU containers only run during active tasks
+    timeout=43200,  # CPU orchestrator up to 12 hours; GPU containers only bill while active
 )
 def run_suite(
     suite: str = "9tasks",
     dataset: str = "ffhq",
-    methods: str = "all",
+    methods: str = "nodgp",
     n_images: int = 1000,
     batch_size: int = 128,
     ddrm_steps: int = 20,
     snips_steps: int = 1000,
-    dgp_steps: int = 600,
+    dgp_steps: int = 300,
     dgp_d_weight: float = 0.5,
+    dgp_workers: int = 0,
     max_parallel: int = 3,
     seed: int = 1234,
 ):
     """
-    Spawns all tasks in `suite` ('9tasks' or 'full13') across GPU containers on Modal cloud
-    (capped at `max_parallel` concurrent GPUs), then merges all results into ALL_TASKS_SUMMARY.csv.
+    Spawns all tasks in `suite` ('9tasks', 'dgp7', 'full13', 'dgp11') across GPU containers on Modal cloud
+    (capped at `max_parallel` concurrent GPUs), then merges all results into unified CSVs.
     Safe to launch with `modal run --detach modal_app.py::run_suite ...` and close your laptop!
     """
-    tasks = SUITE_FULL13 if suite.lower() == "full13" else SUITE_9TASKS
+    import time as _time
+
+    suite_map = {
+        "9tasks": SUITE_9TASKS,
+        "dgp7": SUITE_DGP7,
+        "full13": SUITE_FULL13,
+        "dgp11": SUITE_DGP11,
+    }
+    tasks = suite_map.get(suite.lower(), SUITE_9TASKS)
     cap = max(1, int(max_parallel))
-    print(f"Launching cloud suite `{suite}` ({len(tasks)} runs, max_parallel={cap}, dataset={dataset}, N={n_images}, methods={methods})")
+    n_waves = (len(tasks) + cap - 1) // cap
+    t_all0 = _time.perf_counter()
+
+    print(
+        f"========================================================================\n"
+        f"🚀 BẮT ĐẦU SUITE `{suite}`: {len(tasks)} tác vụ · {n_waves} đợt (tối đa {cap} GPU song song)\n"
+        f"   Dataset={dataset} | N={n_images} (0=toàn bộ) | Methods={methods} | Batch={batch_size}\n"
+        f"   DDRM={ddrm_steps}b | SNIPS={snips_steps}m | DGP={dgp_steps}b (λ_D={dgp_d_weight})\n"
+        f"========================================================================",
+        flush=True,
+    )
 
     completed: List[str] = []
-    for start in range(0, len(tasks), cap):
+    failed: List[str] = []
+    done_cnt = 0
+
+    for w_idx, start in enumerate(range(0, len(tasks), cap), start=1):
         wave = tasks[start : start + cap]
+        wave_names = ", ".join([f"{t}(σ={s:g})" for t, s in wave])
+        print(f"\n=== ĐỢT {w_idx}/{n_waves} ({len(wave)} GPU L4 song song): {wave_names} ===", flush=True)
         handles = []
+        t_wave0 = _time.perf_counter()
         for t_id, sig in wave:
-            print(f"  -> Spawning GPU job: task={t_id}, sigma_y={sig}")
             h = run_batch.spawn(
                 task=t_id,
                 dataset=dataset,
@@ -762,19 +951,37 @@ def run_suite(
                 snips_steps=int(snips_steps),
                 dgp_steps=int(dgp_steps),
                 dgp_d_weight=float(dgp_d_weight),
+                dgp_workers=int(dgp_workers),
                 seed=int(seed),
             )
             handles.append((t_id, sig, h))
 
         for t_id, sig, h in handles:
+            done_cnt += 1
             try:
                 out_dir = h.get()
                 completed.append(out_dir)
-                print(f"  ✓ Finished {t_id} (sigma_y={sig}) -> {out_dir}")
+                dt_w = _time.perf_counter() - t_wave0
+                print(
+                    f"  ✅ [{done_cnt}/{len(tasks)}] Hoàn tất {t_id} (σ={sig:g}) sau {dt_w / 60:.1f} phút -> {out_dir}",
+                    flush=True,
+                )
             except Exception as exc:
-                print(f"  ✗ Failed {t_id} (sigma_y={sig}): {exc}")
+                failed.append(f"{t_id}(σ={sig:g}): {exc}")
+                print(f"  ❌ [{done_cnt}/{len(tasks)}] Lỗi {t_id} (σ={sig:g}): {exc}", flush=True)
 
-    print("\nAll GPU tasks completed! Merging into /vol/results/ALL_TASKS_SUMMARY.csv...")
-    merge_results.remote()
-    print(f"Done ({len(completed)} runs). Pull locally with: modal volume get {VOLUME_NAME} /results ./modal_results")
+        # Merge intermediate results right after EVERY wave so partial progress is always viewable!
+        merge_results.remote()
+
+    total_min = (_time.perf_counter() - t_all0) / 60.0
+    print(
+        f"\n========================================================================\n"
+        f"🏁 KẾT THÚC SUITE `{suite}` trong {total_min:.1f} phút | Thành công: {len(completed)}/{len(tasks)} | Lỗi: {len(failed)}\n"
+        f"   Kéo toàn bộ kết quả & bảng hợp nhất COMBINED_BY_TASK_SUMMARY.csv về máy:\n"
+        f"   .venv/bin/modal volume get {VOLUME_NAME} /results ./modal_results\n"
+        f"========================================================================",
+        flush=True,
+    )
+    if failed:
+        print("Các tác vụ lỗi:", failed, flush=True)
     return completed
