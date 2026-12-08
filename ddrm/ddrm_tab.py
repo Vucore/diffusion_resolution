@@ -27,6 +27,7 @@ from PIL import Image
 from experiment_methods import (
     MIN_IMAGES_FOR_FID,
     MIN_IMAGES_FOR_KID,
+    StyleGAN2Bundle,
     _save_tensor01_png,
     compute_distribution_metrics_from_dirs,
     compute_inpainting_missing_metrics,
@@ -34,6 +35,7 @@ from experiment_methods import (
     compute_ssim,
     run_baseline,
     run_ddrm_batch,
+    run_dgp_batch,
     run_h_pinv,
     run_mmse_1step_batch,
     run_red_sd_batch,
@@ -120,32 +122,34 @@ DEFAULT_TASK_CONFIGS: Dict[str, Dict[str, Any]] = {
 }
 
 BASELINE_DESC_BY_TASK: Dict[str, str] = {
-    "sr_block": "Phóng ảnh bằng nội suy Bicubic cổ điển (không dùng AI).",
-    "sr_bicubic": "Phóng ảnh bằng nội suy Bicubic cổ điển (không dùng AI).",
-    "deblur_uni": "Giữ nguyên ảnh mờ đầu vào làm mức sàn (0 bước tính).",
-    "deblur_aniso": "Giữ nguyên ảnh mờ lệch hướng làm mức sàn (0 bước tính).",
-    "deblur_gauss": "Giữ nguyên ảnh mờ Gaussian làm mức sàn (0 bước tính).",
-    "inpainting": "Mức sàn 0 AI: nội suy mượt vùng mất hoặc giữ nguyên vùng che đen.",
-    "color": "Giữ nguyên ảnh xám đầu vào làm mức sàn (không tô màu).",
-    "deno": "Giữ nguyên ảnh nhiễu đầu vào làm mức sàn (0 bước tính).",
-    "cs": "Giải ngược trực tiếp H†y bằng Walsh-Hadamard (không dùng AI).",
+    "sr_block": r"Phóng ảnh bằng nội suy Bicubic cổ điển (không dùng mạng AI).",
+    "sr_bicubic": r"Phóng ảnh bằng nội suy Bicubic cổ điển (không dùng mạng AI).",
+    "deblur_uni": r"Giữ nguyên ảnh mờ đầu vào $y$ làm mức sàn ($0$ bước tính).",
+    "deblur_aniso": r"Giữ nguyên ảnh mờ lệch hướng $y$ làm mức sàn ($0$ bước tính).",
+    "deblur_gauss": r"Giữ nguyên ảnh mờ Gaussian $y$ làm mức sàn ($0$ bước tính).",
+    "inpainting": r"Mức sàn không dùng AI: nội suy mượt vùng mất hoặc giữ nguyên vùng che đen.",
+    "color": r"Giữ nguyên ảnh xám đầu vào $y$ làm mức sàn (không tô màu).",
+    "deno": r"Giữ nguyên ảnh nhiễu đầu vào $y$ làm mức sàn ($0$ bước tính).",
+    "cs": r"Giải ngược tuyến tính trực tiếp $H^\dagger y$ bằng biến đổi Walsh–Hadamard (không dùng AI).",
 }
 
 METHOD_SHORT_DESC: Dict[str, str] = {
-    "h_pinv": "Giải ngược SVD trực tiếp (0 AI): sạch khi σ=0, vỡ mạnh khi có nhiễu.",
-    "mmse_1step": "Tự khớp mốc t* theo σ_y rồi gọi mạng 1 lần: rất nhanh, PSNR cao, dễ mịn.",
-    "ddrm": "Suy luận biến phân miền phổ SVD, kết hợp đo y với prior khuôn mặt.",
-    "red_sd": "Tối ưu lặp Plug-and-Play kênh sáng Y dùng denoiser bước t=0.",
-    "snips": "Lấy mẫu Langevin MCMC trên miền phổ SVD qua chuỗi mốc nhiễu.",
+    "h_pinv": r"Giải ngược đại số $H^\dagger y$ bằng phân tích SVD (không dùng AI): sạch khi $\sigma_y = 0$, vỡ mạnh khi có nhiễu.",
+    "mmse_1step": r"Tự khớp mốc thời gian $t^*$ theo mức nhiễu $\sigma_y$ rồi gọi mạng đúng $1$ lần: rất nhanh, PSNR cao nhưng ảnh dễ hơi mịn.",
+    "ddrm": r"Suy luận biến phân trong miền phổ SVD của $H$, kết hợp phép đo $y$ với tri thức khuôn mặt từ mô hình khuếch tán.",
+    "red_sd": r"Tối ưu lặp hạ dốc đứng trên kênh độ sáng $Y$ dùng mạng khử nhiễu ở bước cuối $t = 0$ (giữ nguyên màu $C_b, C_r$).",
+    "snips": r"Lấy mẫu hậu nghiệm bằng động lực học Langevin trong miền phổ SVD qua chuỗi nhiều mốc nhiễu.",
+    "dgp": r"Tối ưu vector ẩn $w$ và mở khóa tinh chỉnh dần các tầng bộ sinh $G$, dùng hàm mất mát đặc trưng từ bộ phân biệt $D$.",
 }
 
 METHOD_SHORT_TAG: Dict[str, str] = {
-    "baseline": "0 NFEs",
-    "h_pinv": "0 NFEs · SVD",
-    "mmse_1step": "1 NFE",
-    "ddrm": "Diffusion SVD",
-    "red_sd": "PnP kênh Y",
-    "snips": "Langevin MCMC",
+    "baseline": "0 lần gọi AI",
+    "h_pinv": "0 AI · Đại số SVD",
+    "mmse_1step": "1 lần gọi AI",
+    "ddrm": "Khuếch tán SVD",
+    "red_sd": "Lặp trên kênh Y",
+    "snips": "Lấy mẫu Langevin",
+    "dgp": "Mạng GAN (G + D)",
 }
 
 METHOD_DEFAULT_CHECKED: Dict[str, bool] = {
@@ -155,6 +159,7 @@ METHOD_DEFAULT_CHECKED: Dict[str, bool] = {
     "ddrm": True,
     "red_sd": True,
     "snips": False,
+    "dgp": False,
 }
 
 
@@ -168,8 +173,11 @@ def render_sidebar_experiment_checkpoints(
     device_choice: str,
     diffusion_ready: bool,
     diffusion_error: str = "",
+    gan_ckpt_path: str = "",
+    gan_ready: bool = False,
+    gan_error: str = "",
 ) -> RuntimeContext:
-    """Builds clean RuntimeContext for the active unconditional face diffusion model."""
+    """Builds clean RuntimeContext for the active diffusion + optional StyleGAN2 DGP models."""
     image_size = int(config.data.image_size)
     dataset_name = str(getattr(config.data, "dataset", "CelebA_HQ"))
     ds_label = (
@@ -187,9 +195,11 @@ def render_sidebar_experiment_checkpoints(
         diffusion_arch="simple",
         diffusion_ready=diffusion_ready,
         diffusion_reason="" if diffusion_ready else (diffusion_error or "Thiếu checkpoint diffusion"),
-        gan_ckpt_path="",
-        gan_ready=False,
-        gan_reason="",
+        gan_ckpt_path=gan_ckpt_path,
+        gan_arch="stylegan2",
+        gan_image_size=image_size,
+        gan_ready=gan_ready,
+        gan_reason="" if gan_ready else (gan_error or "Nhập checkpoint GAN .pkl ở Sidebar"),
     )
 
 
@@ -254,19 +264,19 @@ def _read_live_task_cfg(tid: str) -> Dict[str, Any]:
 
 
 def _task_tile_label(tid: str, cfg: Dict[str, Any]) -> str:
-    """Compact 1-line button label showing task name + live key config."""
+    """Compact 1-line button label showing task name + live key config with clean LaTeX."""
     head = TASK_SHORT_LABELS[tid]
     sig = _fmt_sigma(float(cfg.get("sigma_y", 0.0)))
     if tid in ("sr_block", "sr_bicubic"):
-        return f"{head} (×{int(cfg['factor'])} · σ={sig})"
+        return rf"{head} ($\times {int(cfg['factor'])} \cdot \sigma_y = {sig}$)"
     if tid == "deblur_uni":
         k = int(cfg["kernel_size"])
-        return f"{head} ({k}×{k} · σ={sig})"
+        return rf"{head} (${k}\times{k} \cdot \sigma_y = {sig}$)"
     if tid == "deblur_aniso":
-        return f"{head} ({cfg['sigma_horiz']:g}/{cfg['sigma_vert']:g} · σ={sig})"
+        return rf"{head} ($\sigma_x={cfg['sigma_horiz']:g}, \sigma_y={cfg['sigma_vert']:g} \cdot \sigma={sig}$)"
     if tid == "deblur_gauss":
         k = int(cfg["kernel_size"])
-        return f"{head} ({k}×{k} · σ={sig})"
+        return rf"{head} (${k}\times{k} \cdot \sigma_y = {sig}$)"
     if tid == "inpainting":
         m = cfg["mask_mode"]
         m_tag = {
@@ -274,16 +284,56 @@ def _task_tile_label(tid: str, cfg: Dict[str, Any]) -> str:
             "lorem": "Lorem",
             "lolcat": "Lolcat",
             "random_custom": f"{int(round(float(cfg['missing_ratio']) * 100))}%",
-            "rect": f"{int(cfg['rect_w'])}×{int(cfg['rect_h'])}",
+            "rect": rf"${int(cfg['rect_w'])}\times{int(cfg['rect_h'])}$",
         }.get(m, m)
-        return f"{head} ({m_tag} · σ={sig})"
+        return rf"{head} ({m_tag} · $\sigma_y = {sig}$)"
     if tid == "color":
-        return f"{head} (σ={sig})"
+        return rf"{head} ($\sigma_y = {sig}$)"
     if tid == "deno":
-        return f"{head} (σ={sig})"
+        return rf"{head} ($\sigma_y = {sig}$)"
     # cs
     pct = int(round(float(cfg["keep_ratio"]) * 100))
-    return f"{head} ({pct}% · σ={sig})"
+    return rf"{head} (giữ {pct}% · $\sigma_y = {sig}$)"
+
+
+def render_metrics_formula_guide():
+    """Renders complete LaTeX formulas and plain-Vietnamese explanations for every evaluation metric."""
+    st.markdown(
+        r"""
+        Gọi $x \in [0, 1]^{C \times H \times W}$ là ảnh gốc sạch, $\hat{x} \in [0, 1]^{C \times H \times W}$ là ảnh khôi phục từ phép đo chung $y = Hx + z$, và $N$ là tổng số ảnh đánh giá.
+
+        ---
+
+        **1. PSNR — Peak Signal-to-Noise Ratio *(Tỷ số tín hiệu cực đại trên nhiễu, đơn vị dB · ↑ càng cao càng sát ảnh gốc)***
+        $$\text{MSE}(x, \hat{x}) = \frac{1}{C H W}\sum_{c=1}^{C}\sum_{i=1}^{H}\sum_{j=1}^{W}\left(x_{c,i,j} - \hat{x}_{c,i,j}\right)^2, \qquad \text{PSNR}(x, \hat{x}) = 10 \log_{10}\!\left(\frac{1}{\text{MSE}(x, \hat{x})}\right)$$
+        - **Ý nghĩa:** Đo sai lệch cường độ trung bình theo từng điểm ảnh. Giá trị càng cao nghĩa là ít sai lệch pixel; tuy nhiên một ảnh bị làm mịn quá mức đôi khi vẫn có PSNR cao dù nhìn mờ.
+        - **PSNR ±:** Độ lệch chuẩn của PSNR trên toàn bộ $N$ ảnh (phản ánh mức độ đồng đều giữa các khuôn mặt).
+
+        **2. SSIM — Structural Similarity Index *(Chỉ số tương đồng cấu trúc, miền $[0, 1]$ · ↑ càng gần $1$ càng tốt)***
+        $$\text{SSIM}(x, \hat{x}) = \frac{(2\mu_x \mu_{\hat{x}} + C_1)(2\sigma_{x\hat{x}} + C_2)}{(\mu_x^2 + \mu_{\hat{x}}^2 + C_1)(\sigma_x^2 + \sigma_{\hat{x}}^2 + C_2)}$$
+        - **Cách tính & Ý nghĩa:** Tính cục bộ trên cửa sổ Gaussian $11 \times 11$ ($\sigma = 1.5$, tích chập `valid` không đệm biên theo Wang et al., 2004; $C_1 = 0.01^2,\; C_2 = 0.03^2$). So sánh đồng thời **độ sáng** ($\mu$), **độ tương phản** ($\sigma$) và **cấu trúc đường nét** ($\sigma_{x\hat{x}}$), sát với cảm nhận mắt người hơn PSNR.
+
+        **3. KID — Kernel Inception Distance *(Khoảng cách nhân trên đặc trưng Inception, đơn vị $\times 10^3$ · ↓ càng thấp / càng gần $0$ càng tự nhiên)***
+        $$\text{KID}(P_r, P_g) = \text{MMD}^2\!\left(\phi(X_r), \phi(X_g)\right) = \mathbb{E}[k(u, u')] + \mathbb{E}[k(v, v')] - 2\,\mathbb{E}[k(u, v)], \qquad k(u, v) = \left(\frac{1}{d}\,u^\top v + 1\right)^3$$
+        - **Cách tính & Ý nghĩa:** Đưa toàn bộ tập ảnh gốc $X_r$ và ảnh khôi phục $X_g$ qua mạng **Inception-v3** (`torch-fidelity`) để trích đặc trưng $\phi(\cdot) \in \mathbb{R}^{d}$ ($d = 2048$), sau đó đo bình phương khoảng cách MMD **không chệch** theo cỡ mẫu (không cần giả định phân phối chuẩn). Phản ánh trực tiếp **độ sắc nét và chân thực** ở mức toàn tập ảnh (tự bật khi $N \ge 20$; có thêm `KID ±` khi $N > 1000$).
+
+        **4. FID — Fréchet Inception Distance *(Khoảng cách Fréchet trên đặc trưng Inception · ↓ càng thấp càng giống ảnh thật)***
+        $$\text{FID}(P_r, P_g) = \left\|\mu_r - \mu_g\right\|_2^2 + \operatorname{Tr}\!\left(\Sigma_r + \Sigma_g - 2(\Sigma_r \Sigma_g)^{1/2}\right)$$
+        - **Cách tính & Ý nghĩa:** Với $(\mu_r, \Sigma_r)$ và $(\mu_g, \Sigma_g)$ lần lượt là kỳ vọng và ma trận hiệp phương sai của đặc trưng Inception-v3 trên tập gốc và tập khôi phục. FID càng thấp thì phân phối ảnh khôi phục càng trùng khớp phân phối ảnh khuôn mặt thật (tự bật khi $N \ge 50$ để ma trận hiệp phương sai ổn định).
+
+        **5. NFEs — Number of Function Evaluations *(Số lần gọi mạng AI / ảnh · ↓ càng nhỏ càng tiết kiệm tính toán)***
+        $$\text{NFEs} = \text{tổng số lượt đánh giá mạng neural cho } 1 \text{ ảnh}$$
+        - **Ý nghĩa:** Thước đo chi phí tính toán độc lập với phần cứng (`0` với Baseline & $H^\dagger y$, `1` với MMSE 1 bước, `20` với DDRM mặc định, `100–500` với RED-SD, `300–1500` với DGP, `1000` với SNIPS).
+
+        **6. Thời gian TB (s) & Tốc độ (`s/it`) *(↓ càng nhỏ càng nhanh)***
+        $$\text{Thời gian TB} = \frac{T_{\text{tổng}}}{N}, \qquad \text{Tốc độ (s/it)} = \frac{\text{Thời gian TB}}{\text{NFEs}} \quad (\text{khi } \text{NFEs} > 0)$$
+        - **Ý nghĩa:** Đo thời gian chạy thực tế trung bình trên mỗi ảnh và chi phí thời gian cho mỗi lần gọi mạng trên thiết bị đang dùng (CPU / MPS / CUDA).
+
+        **7. Chỉ số chuyên biệt cho tác vụ Vá ảnh *(Inpainting)* — `PSNR vùng mất` & `MSE vùng mất`**
+        $$\text{MSE}_{\text{mất}} = \frac{1}{|\Omega_{\text{mất}}|}\sum_{p \in \Omega_{\text{mất}}} \left(x_p - \hat{x}_p\right)^2, \qquad \text{PSNR}_{\text{mất}} = 10\log_{10}\!\left(\frac{1}{\text{MSE}_{\text{mất}}}\right)$$
+        - **Ý nghĩa:** Chỉ tính sai số trên tập điểm ảnh bị che mất $\Omega_{\text{mất}}$, tránh bị các vùng không bị che (giữ nguyên) làm nhiễu đánh giá chất lượng vá ảnh.
+        """
+    )
 
 
 def _render_tradeoff_charts(summary_df: pd.DataFrame):
@@ -359,10 +409,14 @@ def render_ddrm_experiment_tab(
     ctx: RuntimeContext,
     zoom_factor: int,
     render_compare_slider: Callable,
+    gan_bundle: Optional[StyleGAN2Bundle] = None,
 ):
     image_size = int(config.data.image_size)
     device = torch.device(ctx.device)
-    test_dir = os.path.join(PROJECT_ROOT, "Test")
+    test_dir = os.environ.get("DDRM_TEST_DIR") or os.path.join(PROJECT_ROOT, "Test")
+    local_celeba_cand = os.path.join(PROJECT_ROOT, "CelebA_HQ_64")
+    default_celeba_dir = os.environ.get("DDRM_CELEBA_DIR") or (local_celeba_cand if os.path.isdir(local_celeba_cand) else "")
+    results_dir = os.environ.get("DDRM_RESULTS_DIR", "").strip()
 
     if "exp_task_id" not in st.session_state or st.session_state["exp_task_id"] not in TASK_ORDER:
         st.session_state["exp_task_id"] = "sr_block"
@@ -411,14 +465,14 @@ def render_ddrm_experiment_tab(
                     help="Hệ số càng lớn → ảnh đầu vào càng nhỏ, bài toán càng khó.",
                 )
                 sigma_y = c2.number_input(
-                    "Nhiễu đo σ_y (0 = sạch)",
+                    r"Nhiễu đo $\sigma_y$ ($0$ = không nhiễu)",
                     min_value=0.0,
                     max_value=0.5,
                     value=float(cfg["sigma_y"]),
                     step=0.01,
                     format="%.2f",
                     key="tcfg_sr_block_sigma",
-                    help="Độ lệch chuẩn nhiễu Gaussian cộng vào phép đo trên miền [0, 1].",
+                    help=r"Độ lệch chuẩn nhiễu Gaussian cộng vào phép đo trên miền $[0, 1]$ ($y = Hx + z,\; z \sim \mathcal{N}(0, \sigma_y^2 I)$).",
                 )
                 task_params: Dict[str, Any] = {"factor": int(factor), "sigma_y": float(sigma_y)}
 
@@ -431,10 +485,10 @@ def render_ddrm_experiment_tab(
                     index=f_opts.index(int(cfg["factor"])) if int(cfg["factor"]) in f_opts else 1,
                     format_func=lambda f: f"×{f} ({image_size // f}×{image_size // f} → {image_size}×{image_size})",
                     key="tcfg_sr_bicubic_factor",
-                    help="Giảm mẫu bằng kernel bicubic chuẩn a = -0.5.",
+                    help=r"Giảm mẫu bằng kernel bicubic chuẩn $a = -0.5$.",
                 )
                 sigma_y = c2.number_input(
-                    "Nhiễu đo σ_y (0 = sạch)",
+                    r"Nhiễu đo $\sigma_y$ ($0$ = không nhiễu)",
                     min_value=0.0,
                     max_value=0.5,
                     value=float(cfg["sigma_y"]),
@@ -448,7 +502,7 @@ def render_ddrm_experiment_tab(
                 c1, c2 = st.columns(2)
                 k_opts = [5, 7, 9, 11]
                 k_size = c1.selectbox(
-                    "Kích thước kernel mờ",
+                    r"Kích thước kernel mờ $k \times k$",
                     k_opts,
                     index=k_opts.index(int(cfg["kernel_size"])) if int(cfg["kernel_size"]) in k_opts else 2,
                     format_func=lambda k: f"{k}×{k}",
@@ -456,7 +510,7 @@ def render_ddrm_experiment_tab(
                     help="Kernel càng lớn → ảnh càng nhòe rộng.",
                 )
                 sigma_y = c2.number_input(
-                    "Nhiễu đo σ_y (0 = sạch)",
+                    r"Nhiễu đo $\sigma_y$ ($0$ = không nhiễu)",
                     min_value=0.0,
                     max_value=1.0,
                     value=float(cfg["sigma_y"]),
@@ -474,17 +528,17 @@ def render_ddrm_experiment_tab(
             elif task_id == "deblur_aniso":
                 c1, c2, c3 = st.columns(3)
                 sh = c1.number_input(
-                    "Mờ ngang σ_x",
+                    r"Độ mờ ngang $\sigma_x$",
                     min_value=0.2,
                     max_value=50.0,
                     value=float(cfg["sigma_horiz"]),
                     step=1.0,
                     format="%.1f",
                     key="tcfg_deblur_aniso_sh",
-                    help="Tăng → vệt mờ kéo dài theo chiều ngang.",
+                    help="Tăng → vệt mờ kéo dài hơn theo chiều ngang.",
                 )
                 sv = c2.number_input(
-                    "Mờ dọc σ_y",
+                    r"Độ mờ dọc $\sigma_y$",
                     min_value=0.2,
                     max_value=50.0,
                     value=float(cfg["sigma_vert"]),
@@ -494,7 +548,7 @@ def render_ddrm_experiment_tab(
                     help="Tăng → mờ mạnh hơn theo chiều dọc.",
                 )
                 sigma_y = c3.number_input(
-                    "Nhiễu đo σ",
+                    r"Nhiễu đo $\sigma$",
                     min_value=0.0,
                     max_value=1.0,
                     value=float(cfg["sigma_y"]),
@@ -515,14 +569,14 @@ def render_ddrm_experiment_tab(
                 c1, c2, c3 = st.columns(3)
                 k_opts = [3, 5, 7, 9, 11]
                 k_size = c1.selectbox(
-                    "Kích thước kernel",
+                    r"Kích thước kernel $k \times k$",
                     k_opts,
                     index=k_opts.index(int(cfg["kernel_size"])) if int(cfg["kernel_size"]) in k_opts else 1,
                     format_func=lambda k: f"{k}×{k}",
                     key="tcfg_deblur_gauss_k",
                 )
                 sk = c2.number_input(
-                    "Độ rộng σ kernel",
+                    r"Độ rộng Gaussian $\sigma_k$",
                     min_value=0.3,
                     max_value=30.0,
                     value=float(cfg["sigma_kernel"]),
@@ -531,7 +585,7 @@ def render_ddrm_experiment_tab(
                     key="tcfg_deblur_gauss_sk",
                 )
                 sigma_y = c3.number_input(
-                    "Nhiễu đo σ_y",
+                    r"Nhiễu đo $\sigma_y$",
                     min_value=0.0,
                     max_value=1.0,
                     value=float(cfg["sigma_y"]),
@@ -558,14 +612,14 @@ def render_ddrm_experiment_tab(
                 }
                 c1, c2 = st.columns([1.4, 1.0])
                 mask_mode = c1.selectbox(
-                    "Kiểu mặt nạ che",
+                    r"Kiểu mặt nạ che $M$",
                     mask_modes,
                     index=mask_modes.index(cfg["mask_mode"]) if cfg["mask_mode"] in mask_modes else 0,
                     format_func=lambda m: mask_lbls[m],
                     key="tcfg_inp_mode",
                 )
                 sigma_y = c2.number_input(
-                    "Nhiễu đo σ_y",
+                    r"Nhiễu đo $\sigma_y$",
                     min_value=0.0,
                     max_value=0.5,
                     value=float(cfg["sigma_y"]),
@@ -577,7 +631,7 @@ def render_ddrm_experiment_tab(
                 rx, ry, rw, rh = int(cfg["rect_x"]), int(cfg["rect_y"]), int(cfg["rect_w"]), int(cfg["rect_h"])
                 if mask_mode == "random_custom":
                     missing_ratio = st.slider(
-                        "Tỷ lệ pixel mất",
+                        "Tỷ lệ điểm ảnh bị che mất",
                         0.05,
                         0.90,
                         float(cfg["missing_ratio"]),
@@ -586,10 +640,10 @@ def render_ddrm_experiment_tab(
                     )
                 elif mask_mode == "rect":
                     r1, r2, r3, r4 = st.columns(4)
-                    rx = r1.number_input("x₀", 0, image_size - 2, rx, key="tcfg_inp_rx")
-                    ry = r2.number_input("y₀", 0, image_size - 2, ry, key="tcfg_inp_ry")
-                    rw = r3.number_input("Rộng", 2, image_size, rw, key="tcfg_inp_rw")
-                    rh = r4.number_input("Cao", 2, image_size, rh, key="tcfg_inp_rh")
+                    rx = r1.number_input(r"Tọa độ $x_0$", 0, image_size - 2, rx, key="tcfg_inp_rx")
+                    ry = r2.number_input(r"Tọa độ $y_0$", 0, image_size - 2, ry, key="tcfg_inp_ry")
+                    rw = r3.number_input(r"Rộng $w$", 2, image_size, rw, key="tcfg_inp_rw")
+                    rh = r4.number_input(r"Cao $h$", 2, image_size, rh, key="tcfg_inp_rh")
 
                 task_params = {
                     "mask_mode": mask_mode,
@@ -605,7 +659,7 @@ def render_ddrm_experiment_tab(
 
             elif task_id == "color":
                 sigma_y = st.number_input(
-                    "Nhiễu đo σ_y trên ảnh xám (0 = sạch)",
+                    r"Nhiễu đo $\sigma_y$ trên ảnh xám ($0$ = không nhiễu)",
                     min_value=0.0,
                     max_value=0.5,
                     value=float(cfg["sigma_y"]),
@@ -617,7 +671,7 @@ def render_ddrm_experiment_tab(
 
             elif task_id == "deno":
                 sigma_y = st.slider(
-                    "Độ lớn nhiễu Gaussian σ_y trên [0, 1] (tăng → nhiễu mạnh hơn)",
+                    r"Độ lớn nhiễu Gaussian $\sigma_y \in [0, 1]$ (tăng → nhiễu mạnh hơn)",
                     min_value=0.05,
                     max_value=1.50,
                     value=float(cfg["sigma_y"]) if float(cfg["sigma_y"]) >= 0.05 else 0.75,
@@ -635,10 +689,10 @@ def render_ddrm_experiment_tab(
                     value=int(round(float(cfg["keep_ratio"]) * 100)),
                     step=5,
                     key="tcfg_cs_keep_pct",
-                    help="Giảm → nén mạnh hơn, khôi phục khó hơn.",
+                    help="Giảm → tỷ lệ nén cao hơn, bài toán khôi phục khó hơn.",
                 )
                 sigma_y = c2.number_input(
-                    "Nhiễu đo σ_y",
+                    r"Nhiễu đo $\sigma_y$",
                     min_value=0.0,
                     max_value=0.5,
                     value=float(cfg["sigma_y"]),
@@ -670,10 +724,10 @@ def render_ddrm_experiment_tab(
             if "CelebA" in dataset_choice:
                 c_path, c_crop = st.columns([2.1, 1.0], vertical_alignment="bottom")
                 ext_dir = c_path.text_input(
-                    "Thư mục ảnh CelebA",
-                    value="",
+                    "Thư mục ảnh CelebA / CelebA-HQ",
+                    value=default_celeba_dir,
                     key="exp_celeba_dir_path",
-                    placeholder="/path/to/celeba_hq_64",
+                    placeholder="/vol/celeba_hq_64",
                 ).strip()
                 center_crop_square = c_crop.checkbox(
                     "Cắt vuông tâm",
@@ -737,12 +791,14 @@ def render_ddrm_experiment_tab(
                 if st.button("🎲 Đổi ảnh xem", width="stretch", key=f"exp_rand_prev_{dataset_choice}"):
                     st.session_state[prev_idx_key] = int(np.random.randint(0, n_total_dataset))
                     st.rerun()
+                bs_opts = [4, 8, 16, 32, 64, 128, 256]
+                bs_default_idx = 4 if ctx.device == "cuda" else 2
                 batch_size = st.selectbox(
                     "Batch size",
-                    [4, 8, 16, 32, 64],
-                    index=2,
+                    bs_opts,
+                    index=bs_default_idx,
                     key="exp_batch_size_ui",
-                    help="Số ảnh chạy song song mỗi đợt (khuyến nghị 16–32 khi bật MPS/CUDA).",
+                    help="Số ảnh chạy song song mỗi đợt (GPU CUDA khuyến nghị 64–256; CPU/MPS: 16–32).",
                 )
                 s_col1, s_col2 = st.columns(2, gap="small")
                 preview_limit = s_col1.number_input(
@@ -761,7 +817,7 @@ def render_ddrm_experiment_tab(
                     value=1234,
                     step=1,
                     key="exp_run_seed",
-                    help="Cố định seed để mọi phương pháp dùng chung phép đo y₀ và tái lập được.",
+                    help=r"Cố định seed để mọi phương pháp dùng chung phép đo $y_0$ và tái lập được.",
                 )
 
     # ── CARD ③: ALL COMPARISON METHODS IN COMPACT MULTI-COLUMN GRID ──────────
@@ -781,8 +837,11 @@ def render_ddrm_experiment_tab(
         red_lam = 500.0
         snips_steps = 1000
         snips_c = 0.67
+        dgp_steps = 600
+        dgp_d_weight = 0.50
+        dgp_finetune_g = True
 
-        # 3-4 methods → 1 single balanced row; 5 methods → 2 tight rows of 3
+        # 3-4 methods → 1 single balanced row; 5-6 methods → 2 tight rows of 3
         cols_per_row = len(ordered_methods) if len(ordered_methods) <= 4 else 3
         for row_start in range(0, len(ordered_methods), cols_per_row):
             chunk_mids = ordered_methods[row_start : row_start + cols_per_row]
@@ -790,12 +849,22 @@ def render_ddrm_experiment_tab(
 
             for col_slot, mid in zip(mcols, chunk_mids):
                 m_meta = METHOD_CATALOG[mid]
-                is_available = (not bool(m_meta["needs_diffusion"])) or ctx.diffusion_ready
+                if bool(m_meta["needs_gan"]):
+                    is_available = bool(ctx.gan_ready and gan_bundle is not None)
+                elif bool(m_meta["needs_diffusion"]):
+                    is_available = bool(ctx.diffusion_ready)
+                else:
+                    is_available = True
                 default_chk = bool(METHOD_DEFAULT_CHECKED.get(mid, False)) and is_available
 
                 if mid == "baseline":
                     card_title = _baseline_display_name(task_id, task_params)
+                    if task_id == "cs":
+                        card_title = r"Nghịch đảo giả $H^\dagger y$ (Baseline)"
                     short_desc = BASELINE_DESC_BY_TASK.get(task_id, m_meta["desc"])
+                elif mid == "h_pinv":
+                    card_title = r"Nghịch đảo giả $H^\dagger y$"
+                    short_desc = METHOD_SHORT_DESC["h_pinv"]
                 else:
                     card_title = m_meta["short"]
                     short_desc = METHOD_SHORT_DESC.get(mid, m_meta["desc"])
@@ -813,7 +882,10 @@ def render_ddrm_experiment_tab(
                         st.caption(short_desc)
 
                         if not is_available:
-                            st.caption("⚠️ Thiếu checkpoint diffusion.")
+                            if bool(m_meta["needs_gan"]):
+                                st.caption(f"⚠️ {ctx.gan_reason or 'Chưa nạp checkpoint GAN .pkl ở Sidebar.'}")
+                            else:
+                                st.caption("⚠️ Thiếu checkpoint diffusion.")
 
                         if mid == "baseline":
                             if task_id == "inpainting":
@@ -821,7 +893,7 @@ def render_ddrm_experiment_tab(
                                     "Nội suy mượt vùng mất",
                                     value=bool(st.session_state.get("exp_inp_base_interp", True)),
                                     key="exp_inp_base_interp",
-                                    help="Bật: nội suy mượt từ viền xung quanh. Tắt: giữ nguyên vùng che đen.",
+                                    help="Bật: nội suy mượt từ các điểm ảnh biên xung quanh. Tắt: giữ nguyên vùng che đen.",
                                 )
                                 task_params["baseline_inpaint_interp"] = bool(use_interp)
                                 st.session_state["exp_task_cfgs"][task_id]["baseline_inpaint_interp"] = bool(use_interp)
@@ -829,7 +901,7 @@ def render_ddrm_experiment_tab(
 
                         elif mid == "h_pinv":
                             if sigma_y_cur > 0:
-                                st.caption("⚠️ σ_y > 0: sẽ khuếch đại nhiễu mạnh.")
+                                st.caption(r"⚠️ Đang có $\sigma_y > 0$: $H^\dagger y$ sẽ khuếch đại nhiễu đo rất mạnh.")
                             method_display_map[mid] = "Nghịch đảo giả H†y"
 
                         elif mid == "mmse_1step":
@@ -838,33 +910,35 @@ def render_ddrm_experiment_tab(
                         elif mid == "ddrm":
                             dc1, dc2, dc3 = st.columns([1.15, 1.0, 1.0], gap="small")
                             ddrm_steps = dc1.selectbox(
-                                "Bước",
+                                "Số bước",
                                 [10, 20, 50, 100],
                                 index=1,
                                 key="exp_ddrm_steps_ui",
-                                help="Số lần gọi mạng: tăng → chi tiết kỹ hơn nhưng chậm hơn tuyến tính.",
+                                help="Số lần gọi mạng khuếch tán: tăng → chi tiết kỹ hơn nhưng chậm hơn tuyến tính.",
                             )
                             ddrm_eta = dc2.number_input(
-                                "η",
+                                r"$\eta$ (ngẫu nhiên)",
                                 min_value=0.0,
                                 max_value=1.0,
                                 value=0.85,
                                 step=0.05,
                                 format="%.2f",
                                 key="exp_ddrm_eta_ui",
-                                help="Độ ngẫu nhiên: tăng → sắc nét hơn (KID↓); giảm → mượt, tất định hơn (PSNR↑).",
+                                help=r"Mức ngẫu nhiên sinh chi tiết: tăng (gần $1$) → ảnh sắc nét, tự nhiên hơn (giảm KID/FID); giảm (về $0$) → tất định, ảnh mịn hơn và thường tăng PSNR.",
                             )
                             ddrm_etaB = dc3.number_input(
-                                "η_b",
+                                r"$\eta_b$ (bám $y$)",
                                 min_value=0.0,
                                 max_value=1.0,
                                 value=1.0,
                                 step=0.05,
                                 format="%.2f",
                                 key="exp_ddrm_etaB_ui",
-                                help="Độ bám phép đo y: tăng → bám dữ liệu đo; giảm → tin vào prior khuôn mặt hơn.",
+                                help=r"Trọng số tin cậy phép đo $y$: tăng (gần $1$) → bám sát dữ liệu đo; giảm → ưu tiên tri thức khuôn mặt của mô hình hơn.",
                             )
-                            st.caption("Bước ↑: kỹ & chậm · η ↑: nét (KID↓) · η_b ↑: sát y.")
+                            st.caption(
+                                r"Số bước ↑: kỹ & chậm hơn · $\eta$ ↑: sắc nét, tự nhiên hơn (giảm $\eta$ → ảnh mịn hơn) · $\eta_b$ ↑: bám sát $y$."
+                            )
                             if abs(ddrm_eta - 0.85) < 1e-6 and abs(ddrm_etaB - 1.0) < 1e-6:
                                 method_display_map[mid] = f"DDRM ({ddrm_steps}b)"
                             else:
@@ -874,23 +948,23 @@ def render_ddrm_experiment_tab(
                             rc1, rc2 = st.columns(2, gap="small")
                             default_red = 100 if task_id.startswith("sr") else 500
                             red_steps = rc1.selectbox(
-                                "Vòng lặp",
+                                "Số vòng lặp",
                                 [20, 100, 500],
                                 index=[20, 100, 500].index(default_red),
                                 key=f"exp_red_steps_ui_{task_id}",
-                                help="Số vòng hạ dốc đứng: tăng → hội tụ sâu hơn nhưng chậm tuyến tính.",
+                                help="Số vòng hạ dốc đứng: tăng → tối ưu sâu hơn nhưng thời gian tăng tuyến tính.",
                             )
                             red_lam = rc2.number_input(
-                                "λ",
+                                r"$\lambda$ (làm mượt)",
                                 min_value=50.0,
                                 max_value=2000.0,
                                 value=500.0,
                                 step=50.0,
                                 format="%.0f",
                                 key="exp_red_lam_ui",
-                                help="Hệ số làm mượt: tăng → mịn/ít nhiễu hơn nhưng giảm nét; giảm → bám Hx≈y hơn.",
+                                help=r"Hệ số chính quy hóa: tăng $\lambda$ → lực làm mượt từ mạng khử nhiễu mạnh hơn (đỡ nhiễu nhưng giảm nét); giảm $\lambda$ → bám sát $Hx \approx y$ hơn.",
                             )
-                            st.caption("Vòng ↑: hội tụ sâu & chậm · λ ↑: mịn hơn.")
+                            st.caption(r"Vòng lặp ↑: tối ưu sâu & chậm hơn · $\lambda$ ↑: kéo ảnh mịn hơn (giảm $\lambda$ → bám sát $Hx \approx y$).")
                             if abs(red_lam - 500.0) < 1e-6:
                                 method_display_map[mid] = f"RED-SD ({red_steps}v)"
                             else:
@@ -899,27 +973,59 @@ def render_ddrm_experiment_tab(
                         elif mid == "snips":
                             sc1, sc2 = st.columns(2, gap="small")
                             snips_steps = sc1.selectbox(
-                                "Số mốc",
+                                "Số mốc nhiễu",
                                 [1000, 200, 100],
                                 index=0,
                                 key="exp_snips_steps_ui",
-                                help="Số mốc nhiễu đi qua: giảm xuống 100–200 để chạy nhanh hơn 5–10×.",
+                                help="Số mốc lịch nhiễu đi qua: giảm xuống 100–200 để chạy nhanh hơn 5–10 lần.",
                             )
                             snips_c = sc2.number_input(
-                                "Bước c",
+                                r"$c$ (cỡ bước)",
                                 min_value=0.10,
                                 max_value=1.00,
                                 value=0.67,
                                 step=0.05,
                                 format="%.2f",
                                 key="exp_snips_c_ui",
-                                help="Cỡ bước Langevin: tăng → khám phá mạnh hơn nhưng dễ sinh nhiễu/bất ổn.",
+                                help=r"Cỡ bước cập nhật Langevin: tăng $c$ → bước nhảy lớn, khám phá mạnh hơn nhưng dễ sinh nhiễu/bất ổn; giảm $c$ → ổn định hơn nhưng hội tụ chậm.",
                             )
-                            st.caption("Mốc ↑: sát chuỗi & rất chậm · c ↑: bước nhảy lớn.")
+                            st.caption(r"Số mốc ↑: bám lịch nhiễu chuẩn & rất chậm · $c$ ↑: bước nhảy lớn (nhạy hơn nhưng dễ bất ổn).")
                             if abs(snips_c - 0.67) < 1e-6:
                                 method_display_map[mid] = f"SNIPS ({snips_steps}m)"
                             else:
                                 method_display_map[mid] = f"SNIPS ({snips_steps}m · c={snips_c:.2f})"
+
+                        elif mid == "dgp":
+                            gc1, gc2 = st.columns(2, gap="small")
+                            dgp_steps = gc1.selectbox(
+                                "Số bước tối ưu",
+                                [300, 600, 1500],
+                                index=1,
+                                key="exp_dgp_steps_ui",
+                                help="Số vòng lặp cập nhật gradient cho mỗi ảnh: tăng → khớp ảnh kỹ hơn nhưng chậm tuyến tính.",
+                            )
+                            dgp_d_weight = gc2.number_input(
+                                r"$\lambda_D$ (trọng số $D$)",
+                                min_value=0.0,
+                                max_value=2.0,
+                                value=0.50,
+                                step=0.10,
+                                format="%.2f",
+                                key="exp_dgp_dweight_ui",
+                                help=r"Trọng số hàm mất mát đặc trưng từ bộ phân biệt $D$: tăng $\lambda_D$ → ưu tiên độ sắc nét và tự nhiên; đặt $\lambda_D = 0$ → chỉ tối ưu sai số MSE từng điểm ảnh.",
+                            )
+                            dgp_finetune_g = st.checkbox(
+                                r"Mở khóa tinh chỉnh dần các tầng bộ sinh $G$",
+                                value=True,
+                                key="exp_dgp_finetune_ui",
+                                help=r"Bật: tinh chỉnh dần từ tầng thô đến tầng mịn của StyleGAN2 đúng chuẩn DGP. Tắt: giữ cố định $G$, chỉ tối ưu vector ẩn $w$.",
+                            )
+                            dgp_note = r"Số bước ↑: kỹ & chậm · $\lambda_D$ ↑: ưu tiên độ tự nhiên từ đặc trưng $D$."
+                            if "CelebA" in dataset_choice and "celeba" in os.path.basename(ctx.gan_ckpt_path).lower():
+                                dgp_note += " ⚠️ Checkpoint GAN này train trên CelebA."
+                            st.caption(dgp_note)
+                            ft_tag = "" if dgp_finetune_g else " · cố định G"
+                            method_display_map[mid] = f"DGP ({dgp_steps}b{ft_tag})"
 
                         if checked and is_available:
                             selected_method_ids.append(mid)
@@ -933,26 +1039,33 @@ def render_ddrm_experiment_tab(
             "snips_steps": int(snips_steps),
             "snips_tau": 1,
             "snips_c": float(snips_c),
+            "dgp_steps": int(dgp_steps),
+            "dgp_d_weight": float(dgp_d_weight),
+            "dgp_finetune_g": bool(dgp_finetune_g),
         }
 
         # Compact single-row run bar
         can_dist = n_total_dataset >= MIN_IMAGES_FOR_KID
         dist_lbl = (
-            f"📏 Tính KID & FID (`torch-fidelity` · {n_total_dataset:,} ảnh)"
+            f"📏 Tính chỉ số độ chân thực phân phối **KID** & **FID** (Inception-v3 · {n_total_dataset:,} ảnh)"
             if n_total_dataset >= MIN_IMAGES_FOR_FID
             else (
-                f"📏 Tính KID (`torch-fidelity` · FID cần ≥ {MIN_IMAGES_FOR_FID} ảnh)"
+                f"📏 Tính chỉ số khoảng cách phân phối **KID** (Inception-v3 · FID cần $N \\ge {MIN_IMAGES_FOR_FID}$)"
                 if can_dist
-                else f"📏 KID/FID cần ≥ {MIN_IMAGES_FOR_KID} ảnh"
+                else f"📏 Chỉ số phân phối KID/FID cần $N \\ge {MIN_IMAGES_FOR_KID}$ ảnh"
             )
         )
-        bar_l, bar_r = st.columns([1.15, 1.35], vertical_alignment="center", gap="small")
+        bar_l, bar_r = st.columns([1.25, 1.25], vertical_alignment="center", gap="small")
         with bar_l:
             enable_dist_metrics = st.checkbox(
                 dist_lbl,
                 value=can_dist,
                 disabled=not can_dist,
                 key="exp_enable_dist_metrics",
+                help=(
+                    "KID (Kernel Inception Distance) và FID (Fréchet Inception Distance) đo khoảng cách phân phối đặc trưng "
+                    "Inception-v3 giữa tập ảnh khôi phục và tập ảnh gốc — phản ánh độ sắc nét & chân thực (càng thấp càng tốt)."
+                ),
             )
         with bar_r:
             run_btn = st.button(
@@ -1077,6 +1190,15 @@ def render_ddrm_experiment_tab(
                         elif mid == "mmse_1step":
                             mres_list = run_mmse_1step_batch(chunk_meas, model, config, device, seed=job_seed)
                             used_ckpt = ctx.diffusion_ckpt_label
+                        elif mid == "dgp":
+                            if gan_bundle is None:
+                                raise RuntimeError("Chưa nạp checkpoint GAN StyleGAN2 (.pkl) cho DGP.")
+                            mres_list = run_dgp_batch(
+                                chunk_meas, gan_bundle, config, device,
+                                total_nfes=int(dgp_steps), d_loss_weight=float(dgp_d_weight),
+                                finetune_g=bool(dgp_finetune_g), seed=job_seed, progress_cb=_cb,
+                            )
+                            used_ckpt = os.path.basename(ctx.gan_ckpt_path)
                         else:
                             raise ValueError(f"Unsupported method_id: {mid}")
 
@@ -1197,6 +1319,21 @@ def render_ddrm_experiment_tab(
             )
             zip_bytes = build_report_zip_bytes(per_image_df, summary_df, config_payload, comp_png, image_rows)
 
+            saved_path = ""
+            if results_dir:
+                ts_save = config_payload["timestamp"].replace(":", "").replace("-", "")
+                out_dir = os.path.join(results_dir, f"{task_id}_{n_total_imgs}imgs_{ts_save}")
+                os.makedirs(out_dir, exist_ok=True)
+                per_image_df.to_csv(os.path.join(out_dir, "per_image_metrics.csv"), index=False, encoding="utf-8-sig")
+                summary_df.to_csv(os.path.join(out_dir, "task_summary.csv"), index=False, encoding="utf-8-sig")
+                with open(os.path.join(out_dir, "experiment_config.json"), "w", encoding="utf-8") as f_cfg:
+                    json.dump(config_payload, f_cfg, ensure_ascii=False, indent=2, default=str)
+                with open(os.path.join(out_dir, "comparison_figure.png"), "wb") as f_png:
+                    f_png.write(comp_png)
+                with open(os.path.join(out_dir, "report.zip"), "wb") as f_zip:
+                    f_zip.write(zip_bytes)
+                saved_path = out_dir
+
             st.session_state["ddrm_exp_run"] = {
                 "task_id": task_id,
                 "task_name": t_info["name"],
@@ -1208,6 +1345,7 @@ def render_ddrm_experiment_tab(
                 "config_payload": config_payload,
                 "comp_png": comp_png,
                 "zip_bytes": zip_bytes,
+                "saved_path": saved_path,
             }
         except Exception as exc:
             status_box.error(f"❌ Lỗi khi chạy đối sánh: {exc}")
@@ -1215,6 +1353,8 @@ def render_ddrm_experiment_tab(
 
     # ── CARD ④: RESULTS DIRECTLY ON MAIN VIEW (NO EXTRA SUB-TABS) ────────────
     if "ddrm_exp_run" not in st.session_state:
+        with st.expander("📐 Lý giải & Công thức chuẩn của các chỉ số đánh giá (PSNR, SSIM, KID, FID, NFEs, Tốc độ)", expanded=False):
+            render_metrics_formula_guide()
         return
 
     run_data = st.session_state["ddrm_exp_run"]
@@ -1225,8 +1365,16 @@ def render_ddrm_experiment_tab(
             f"**④ Kết quả đối sánh — {run_data['task_name']}** "
             f"· `{run_data['actual_condition']}` · **{n_run_imgs:,} ảnh**"
         )
+        if run_data.get("saved_path"):
+            st.caption(f"💾 Đã tự động lưu báo cáo bền vững tại `{run_data['saved_path']}`")
         st.dataframe(run_data["summary_df"], width="stretch", hide_index=True)
-        st.caption("PSNR ↑ · SSIM ↑ (càng cao càng sát gốc)  |  KID (×10³) ↓ · FID ↓ (càng thấp càng tự nhiên)  |  NFEs ↓ · Thời gian ↓ (càng nhanh).")
+        st.caption(
+            r"**PSNR** ↑ · **SSIM** ↑ (càng cao càng sát ảnh gốc)  |  "
+            r"**KID ($\times 10^3$)** ↓ · **FID** ↓ (càng thấp ảnh càng tự nhiên)  |  "
+            r"**NFEs** ↓ · **Thời gian TB** ↓ · **Tốc độ (`s/it`)** ↓ (càng nhỏ càng nhanh)."
+        )
+        with st.expander("📐 Lý giải & Công thức chuẩn của các chỉ số đánh giá (PSNR, SSIM, KID, FID, NFEs, Tốc độ)", expanded=False):
+            render_metrics_formula_guide()
 
         # Export toolbar directly under summary matrix
         ts_tag = run_data["config_payload"]["timestamp"].replace(":", "").replace("-", "")

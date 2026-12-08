@@ -22,8 +22,12 @@ if PROJECT_ROOT not in sys.path:
 from models.diffusion import Model
 from runners.diffusion import Diffusion
 from datasets import data_transform, inverse_data_transform
-from experiment_methods import load_openai_uncond_diffusion
-from ddrm_tab import render_ddrm_experiment_tab, render_sidebar_experiment_checkpoints
+from experiment_methods import load_openai_uncond_diffusion, load_stylegan2_bundle
+from ddrm_tab import (
+    render_ddrm_experiment_tab,
+    render_metrics_formula_guide,
+    render_sidebar_experiment_checkpoints,
+)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -90,6 +94,11 @@ def load_model_and_config(config_path, ckpt_path, device_str):
         model.to(device)
         model.eval()
     return config, model
+
+
+@st.cache_resource(show_spinner=False)
+def load_cached_gan_bundle(gan_ckpt_path, device_str):
+    return load_stylegan2_bundle(gan_ckpt_path, torch.device(device_str))
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1097,10 +1106,12 @@ def main():
         unsafe_allow_html=True,
     )
 
-    # ── ĐƯỜNG DẪN MẶC ĐỊNH ──────────────────────────────────────────────────
-    default_ckpt = os.path.abspath(os.path.join(CURRENT_DIR, "..", "ckpt_708000.pth"))
-    default_config = os.path.abspath(os.path.join(CURRENT_DIR, "configs", "custom.yml"))
-    test_dir = os.path.abspath(os.path.join(CURRENT_DIR, "..", "Test"))
+    # ── ĐƯỜNG DẪN MẶC ĐỊNH (tự nhận biến môi trường khi chạy trên Modal/Colab) ─
+    default_ckpt = os.environ.get("DDRM_CKPT_PATH") or os.path.abspath(os.path.join(CURRENT_DIR, "..", "ckpt_708000.pth"))
+    default_config = os.environ.get("DDRM_CONFIG_PATH") or os.path.abspath(os.path.join(CURRENT_DIR, "configs", "custom.yml"))
+    test_dir = os.environ.get("DDRM_TEST_DIR") or os.path.abspath(os.path.join(CURRENT_DIR, "..", "Test"))
+    local_gan_cand = os.path.abspath(os.path.join(CURRENT_DIR, "..", "checkpoints", "diffusion-stylegan2-celeba.pkl"))
+    default_gan_ckpt = os.environ.get("DDRM_GAN_CKPT_PATH") or (local_gan_cand if os.path.isfile(local_gan_cand) else "")
 
     # ── SIDEBAR CÀI ĐẶT ──────────────────────────────────────────────────────
     with st.sidebar:
@@ -1123,16 +1134,23 @@ def main():
         )
         zoom_factor = 4 if "4x" in zoom_label else (2 if "2x" in zoom_label else (6 if "6x" in zoom_label else 1))
 
-        with st.expander("📁 Checkpoint chính", expanded=False):
-            ckpt_path = st.text_input("Model (.pth / .pt)", value=default_ckpt, key="sidebar_ckpt_path")
+        with st.expander("📁 Checkpoint mô hình", expanded=False):
+            ckpt_path = st.text_input("Diffusion (.pth / .pt)", value=default_ckpt, key="sidebar_ckpt_path")
             config_path = st.text_input("Config (.yml)", value=default_config, key="sidebar_config_path")
+            gan_ckpt_path = st.text_input(
+                "GAN cho DGP (.pkl StyleGAN2)",
+                value=default_gan_ckpt,
+                key="sidebar_gan_ckpt_path",
+                placeholder="/vol/models/diffusion-stylegan2-celeba.pkl",
+                help="Checkpoint StyleGAN2 / Diffusion-StyleGAN2 chứa cả G_ema và D để chạy DGP.",
+            ).strip()
 
     # Kiểm tra config (bắt buộc để biết kích thước ảnh)
     if not os.path.isfile(config_path):
         st.error(f"❌ Không tìm thấy file config tại: `{config_path}`")
         return
 
-    # Tải model diffusion vào bộ nhớ cache (nếu thiếu checkpoint, vẫn mở app và đánh dấu Thiếu checkpoint)
+    # Tải model diffusion vào bộ nhớ cache
     diffusion_ready = False
     diffusion_error = ""
     model = None
@@ -1148,14 +1166,34 @@ def main():
                 config = load_config(config_path)
                 diffusion_error = f"Lỗi nạp checkpoint diffusion: {e}"
 
-    # Khởi tạo ngữ cảnh thực nghiệm & thông tin checkpoint mở rộng ở Sidebar
+    # Tải checkpoint GAN (StyleGAN2 G_ema + D) cho DGP nếu có
+    gan_ready = False
+    gan_error = ""
+    gan_bundle = None
+    if gan_ckpt_path:
+        if os.path.isfile(gan_ckpt_path):
+            with st.spinner("Đang nạp mô hình GAN (StyleGAN2 G+D) cho DGP..."):
+                try:
+                    gan_bundle = load_cached_gan_bundle(gan_ckpt_path, device_choice)
+                    gan_ready = True
+                except Exception as e:
+                    gan_error = f"Lỗi nạp GAN: {e}"
+        else:
+            gan_error = f"Không tìm thấy file `{gan_ckpt_path}`."
+
+    # Khởi tạo ngữ cảnh thực nghiệm
     exp_ctx = render_sidebar_experiment_checkpoints(
         default_ckpt_path=ckpt_path,
         config=config,
         device_choice=device_choice,
         diffusion_ready=diffusion_ready,
         diffusion_error=diffusion_error,
+        gan_ckpt_path=gan_ckpt_path,
+        gan_ready=gan_ready,
+        gan_error=gan_error,
     )
+
+    gan_pill = f'<span class="header-pill pill-model">🎭 DGP: {os.path.basename(gan_ckpt_path)}</span>' if gan_ready else ""
 
     # ── HEADER GỌN 1 DÒNG ────────────────────────────────────────────────────
     st.markdown(
@@ -1167,6 +1205,7 @@ def main():
             </div>
             <div class="app-header-badges">
                 <span class="header-pill pill-model">📦 {os.path.basename(ckpt_path)}</span>
+                {gan_pill}
                 <span class="header-pill pill-model">📐 {config.data.image_size}×{config.data.image_size}</span>
                 <span class="header-pill pill-device">⚡ {device_choice.upper()}</span>
             </div>
@@ -1192,6 +1231,7 @@ def main():
             ctx=exp_ctx,
             zoom_factor=zoom_factor,
             render_compare_slider=render_compare_slider,
+            gan_bundle=gan_bundle,
         )
 
     # ═════════════════════════════════════════════════════════════════════════
@@ -1555,24 +1595,17 @@ def main():
             r"""
             ### 🧪 Quy trình nhanh trong Tab “Thực nghiệm DDRM”
 
-            1. **① Tác vụ suy biến $H$**: Toàn bộ 9 tác vụ hiện sẵn dạng lưới 3×3 kèm tóm tắt cấu hình; bấm trực tiếp vào 1 tác vụ và chỉnh tham số ngay bên dưới.
-            2. **② Bộ dữ liệu**: Chọn **FFHQ `Test/` (3.000 ảnh)** hoặc **CelebA (Thư mục ngoài)** để chạy trọn bộ 1 lượt; kiểm tra ảnh mẫu $x \to y$, `Batch`, `Số ảnh xem`, `Seed` ngay trên cùng khung.
-            3. **③ Phương pháp đối sánh**: Tích chọn các phương pháp áp dụng cho tác vụ (`Baseline`, `H†y`, `MMSE 1 bước`, `DDRM`, `RED-SD`, `SNIPS`), chỉnh các tham số chính ngay trên từng thẻ và bấm **🚀 Chạy đối sánh**.
-            4. **④ Kết quả**: Bảng **Hàng = Phương pháp · Cột = Metrics** (`PSNR`, `SSIM`, `KID × 10³`, `FID`, `NFEs`, `Thời gian`, `s/it`), 5 nút xuất file (CSV/JSON/PNG/ZIP), biểu đồ đánh đổi và lưới ảnh đại diện hiện trực tiếp ngay bên dưới.
+            1. **① Tác vụ suy biến $H$**: Toàn bộ 9 tác vụ hiện sẵn dạng lưới $3 \times 3$ kèm tóm tắt cấu hình; bấm trực tiếp vào 1 tác vụ và chỉnh tham số ngay bên dưới.
+            2. **② Bộ dữ liệu**: Chọn **FFHQ `Test/` (3.000 ảnh)** hoặc **CelebA / CelebA-HQ (Thư mục ngoài)** để chạy trọn bộ 1 lượt; kiểm tra ảnh mẫu $x \to y$, `Batch size`, `Ảnh xem`, `Seed` ngay trên cùng khung.
+            3. **③ Phương pháp đối sánh**: Tích chọn các phương pháp áp dụng cho tác vụ (`Baseline`, $H^\dagger y$, `MMSE 1 bước`, `DDRM`, `RED-SD`, `SNIPS`, `DGP`), chỉnh các tham số chính ngay trên từng thẻ và bấm **🚀 Chạy đối sánh**.
+            4. **④ Kết quả**: Bảng **Hàng = Phương pháp · Cột = Metrics**, 5 nút xuất file (`CSV`, `JSON`, `PNG`, `ZIP`), biểu đồ đánh đổi và lưới ảnh đại diện hiện trực tiếp ngay bên dưới.
 
             ---
 
-            ### 📏 Ý nghĩa nhanh các chỉ số trong bảng
-
-            | Chỉ số | Chiều tốt | Ý nghĩa |
-            | :--- | :---: | :--- |
-            | **PSNR (dB)** | ↑ Cao hơn | Sai lệch cường độ từng pixel so với ảnh gốc $x$. |
-            | **SSIM** | ↑ Gần 1 | Độ tương đồng cấu trúc cục bộ (Wang 2004, `valid` conv). |
-            | **KID ($\times 10^3$)** | ↓ Thấp hơn | Khoảng cách phân phối đặc trưng Inception-v3 không chệch (`torch-fidelity`, $N \ge 20$). |
-            | **FID** | ↓ Thấp hơn | Khoảng cách Fréchet đặc trưng Inception-v3 (`torch-fidelity`, $N \ge 50$). |
-            | **NFEs / Thời gian / s/it** | ↓ Nhỏ hơn | Số lần gọi mạng neural cho 1 ảnh, thời gian trung bình và tốc độ mỗi bước. |
+            ### 📐 Công thức & Lý giải chi tiết toàn bộ chỉ số đánh giá (Metrics)
             """
         )
+        render_metrics_formula_guide()
 
 
 if __name__ == "__main__":

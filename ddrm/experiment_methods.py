@@ -11,8 +11,11 @@ to guarantee strictly fair multi-method comparisons.
 
 from __future__ import annotations
 
+import inspect
 import math
 import os
+import pickle
+import sys
 import tempfile
 import time
 from dataclasses import dataclass, field
@@ -436,6 +439,455 @@ def load_gan_generator(
         f"Không thể khớp kiến trúc GAN `{arch}` ({image_size}×{image_size}) với checkpoint `{os.path.basename(ckpt_path)}`. "
         "Cần checkpoint GAN tương thích."
     )
+
+
+@dataclass
+class StyleGAN2Bundle:
+    """Loaded StyleGAN2 / Diffusion-StyleGAN2 (G_ema + D) bundle with instant weight-reset snapshot."""
+
+    G_ema: nn.Module
+    D: Optional[nn.Module]
+    z_dim: int
+    c_dim: int
+    img_resolution: int
+    ckpt_path: str
+    orig_g_state: Dict[str, torch.Tensor]
+    d_extra_arg: Optional[str] = None  # e.g. "t" if timestep-conditioned discriminator
+    is_stylegan2: bool = True
+
+
+def _ensure_stylegan2_import_paths() -> None:
+    """Adds Diffusion-StyleGAN2 / StyleGAN2-ADA repo dirs to sys.path so .pkl unpickling finds torch_utils & dnnlib."""
+    cur_dir = os.path.dirname(os.path.abspath(__file__))
+    proj_root = os.path.abspath(os.path.join(cur_dir, ".."))
+    candidates = [
+        os.environ.get("STYLEGAN2_REPO_DIR", ""),
+        "/opt/diffusion-gan/diffusion-stylegan2",
+        os.path.join(proj_root, "vendor", "diffusion-stylegan2"),
+        os.path.join(proj_root, "diffusion-stylegan2"),
+    ]
+    for p in candidates:
+        if p and os.path.isdir(p) and p not in sys.path:
+            sys.path.insert(0, p)
+
+
+def _disable_stylegan2_custom_ops_if_needed(device: torch.device) -> None:
+    """Disables StyleGAN2 CUDA JIT plugins on CPU/MPS or when nvcc is unavailable."""
+    use_cuda_ops = device.type == "cuda"
+    if use_cuda_ops:
+        try:
+            import shutil
+
+            if shutil.which("nvcc") is None:
+                use_cuda_ops = False
+        except Exception:
+            use_cuda_ops = False
+
+    if not use_cuda_ops:
+        for mod_name, attr in (
+            ("torch_utils.ops.conv2d_gradfix", "enabled"),
+            ("torch_utils.ops.grid_sample_gradfix", "enabled"),
+        ):
+            try:
+                mod = __import__(mod_name, fromlist=[attr])
+                setattr(mod, attr, False)
+            except Exception:
+                pass
+        for mod_name in ("torch_utils.ops.bias_act", "torch_utils.ops.upfirdn2d"):
+            try:
+                mod = __import__(mod_name, fromlist=["_init"])
+                if hasattr(mod, "_plugin"):
+                    mod._plugin = None
+                if hasattr(mod, "_init"):
+                    mod._init = lambda: False
+            except Exception:
+                pass
+
+
+def load_stylegan2_bundle(ckpt_path: str, device: torch.device) -> StyleGAN2Bundle:
+    """
+    Loads a pretrained StyleGAN2 / Diffusion-StyleGAN2 .pkl checkpoint containing BOTH G_ema and D
+    (e.g. diffusion-stylegan2-celeba.pkl at 64x64 or NVIDIA stylegan2-ffhq-256x256.pkl).
+    Also supports PyTorch dict checkpoints {"G_ema": ..., "D": ...} for local/custom models.
+    """
+    if not ckpt_path or not os.path.isfile(ckpt_path):
+        raise FileNotFoundError(f"Không tìm thấy checkpoint GAN tại `{ckpt_path}`.")
+
+    _ensure_stylegan2_import_paths()
+    _disable_stylegan2_custom_ops_if_needed(device)
+
+    data: Any = None
+    if ckpt_path.lower().endswith(".pkl"):
+        try:
+            import legacy  # type: ignore
+
+            with open(ckpt_path, "rb") as f:
+                data = legacy.load_network_pkl(f)
+        except Exception:
+            with open(ckpt_path, "rb") as f:
+                data = pickle.load(f)
+    else:
+        data = torch.load(ckpt_path, map_location=device, weights_only=False)
+
+    if not isinstance(data, dict):
+        raise RuntimeError(
+            "Checkpoint GAN không ở định dạng dict chứa `G_ema` (hoặc `G`) và `D`. "
+            "Vui lòng dùng file `.pkl` chuẩn StyleGAN2 / Diffusion-StyleGAN2."
+        )
+
+    G_ema = data.get("G_ema") or data.get("G")
+    D = data.get("D")
+    if not isinstance(G_ema, nn.Module):
+        raise RuntimeError("Không tìm thấy Generator (`G_ema` / `G`) hợp lệ trong checkpoint GAN.")
+
+    G_ema = G_ema.to(device).eval()
+    if isinstance(D, nn.Module):
+        D = D.to(device).eval()
+        for p in D.parameters():
+            p.requires_grad_(False)
+    else:
+        D = None
+
+    is_sg2 = hasattr(G_ema, "mapping") and hasattr(G_ema, "synthesis")
+    z_dim = int(getattr(G_ema, "z_dim", 512))
+    c_dim = int(getattr(G_ema, "c_dim", 0))
+    img_res = int(getattr(G_ema, "img_resolution", 64))
+
+    d_extra_arg: Optional[str] = None
+    if D is not None:
+        try:
+            params = list(inspect.signature(D.forward).parameters.keys())
+            for cand in ("t", "timestep", "sigma", "t_emb"):
+                if cand in params:
+                    d_extra_arg = cand
+                    break
+        except Exception:
+            d_extra_arg = None
+
+    orig_g_state = {k: v.detach().clone() for k, v in G_ema.state_dict().items()}
+    return StyleGAN2Bundle(
+        G_ema=G_ema,
+        D=D,
+        z_dim=z_dim,
+        c_dim=c_dim,
+        img_resolution=img_res,
+        ckpt_path=ckpt_path,
+        orig_g_state=orig_g_state,
+        d_extra_arg=d_extra_arg,
+        is_stylegan2=is_sg2,
+    )
+
+
+def _y_vec_to_img_m11(y_vec: torch.Tensor, meas: SharedMeasurement, config: Any) -> torch.Tensor:
+    """Projects a measurement vector y in [-1, 1] into a differentiable (B, 3, H, W) image for Discriminator loss."""
+    b_sz = y_vec.shape[0]
+    c = config.data.channels
+    sz = config.data.image_size
+    tid = meas.task_id
+    if tid in ("sr_block", "sr_bicubic"):
+        y_dim = int(meas.op_meta["y_dim"])
+        lr = y_vec.view(b_sz, c, y_dim, y_dim)
+        return F.interpolate(lr, size=(sz, sz), mode="bicubic", align_corners=False)
+    if tid in ("deblur_uni", "deblur_aniso", "deblur_gauss", "deno"):
+        return y_vec.view(b_sz, c, sz, sz)
+    if tid == "color":
+        return y_vec.view(b_sz, 1, sz, sz).repeat(1, 3, 1, 1)
+    # inpainting / cs
+    return meas.H_funcs.H_pinv(y_vec).view(b_sz, c, sz, sz)
+
+
+def _extract_d_features(
+    D: nn.Module,
+    img_m11: torch.Tensor,
+    c_dim: int,
+    d_extra_arg: Optional[str],
+    force_fp32: bool,
+) -> List[torch.Tensor]:
+    """Extracts multi-scale intermediate feature maps from Discriminator D via lightweight forward hooks."""
+    feats: List[torch.Tensor] = []
+    handles = []
+
+    def _hook(_mod: nn.Module, _inp: Any, out: Any):
+        feat = out[0] if isinstance(out, (tuple, list)) else out
+        if isinstance(feat, torch.Tensor) and feat.ndim >= 2:
+            feats.append(feat)
+
+    # Prefer StyleGAN2 resolution blocks (b64, b32, b16, b8, b4); fallback to top-level conv/block children
+    block_res = getattr(D, "block_resolutions", None)
+    if block_res is not None:
+        for res in block_res:
+            blk = getattr(D, f"b{res}", None)
+            if blk is not None:
+                handles.append(blk.register_forward_hook(_hook))
+    else:
+        for m in D.modules():
+            if isinstance(m, nn.Conv2d):
+                handles.append(m.register_forward_hook(_hook))
+        if len(handles) > 5:
+            for h in handles[5:]:
+                h.remove()
+            handles = handles[:5]
+
+    b_sz = img_m11.shape[0]
+    c_in = torch.zeros(b_sz, c_dim, device=img_m11.device, dtype=img_m11.dtype) if c_dim > 0 else None
+    kwargs: Dict[str, Any] = {}
+    if d_extra_arg is not None:
+        kwargs[d_extra_arg] = torch.zeros(b_sz, device=img_m11.device, dtype=img_m11.dtype)
+
+    try:
+        try:
+            if force_fp32:
+                D(img_m11, c_in, force_fp32=True, **kwargs)
+            else:
+                D(img_m11, c_in, **kwargs)
+        except TypeError:
+            try:
+                D(img_m11, c_in, **kwargs)
+            except TypeError:
+                D(img_m11)
+    finally:
+        for h in handles:
+            h.remove()
+
+    return feats
+
+
+def _get_progressive_g_modules(G: nn.Module, is_stylegan2: bool) -> List[nn.Module]:
+    """Returns ordered coarse-to-fine modules of Generator G for DGP progressive unfreezing."""
+    if is_stylegan2 and hasattr(G, "synthesis"):
+        syn = G.synthesis
+        res_list = getattr(syn, "block_resolutions", None)
+        if res_list is not None:
+            mods = [getattr(syn, f"b{r}") for r in res_list if hasattr(syn, f"b{r}")]
+            if mods:
+                return mods
+        return [syn]
+    children = [m for m in G.children() if any(p.requires_grad or True for p in m.parameters())]
+    return children if children else [G]
+
+
+def run_dgp_stylegan2(
+    meas: SharedMeasurement,
+    bundle: StyleGAN2Bundle,
+    config: Any,
+    device: torch.device,
+    total_nfes: int = 600,
+    d_loss_weight: float = 0.5,
+    finetune_g: bool = True,
+    n_restarts: int = 32,
+    seed: int = 1234,
+    progress_cb: Optional[Callable[[int, int], None]] = None,
+) -> MethodResult:
+    """
+    Faithful DGP (Pan et al., ECCV 2020) using a pretrained StyleGAN2 / Diffusion-StyleGAN2 (G_ema + D):
+      - Step 0: Fast batched random restart search over `n_restarts` latent z samples.
+      - Stage 1 (30% steps): Optimize latent code w in W-space with G frozen.
+      - Stage 2-4 (70% steps, if `finetune_g=True`): Progressively unfreeze coarse-to-fine blocks of G
+        while jointly optimizing w and G weights using:
+          L = ||H(G(w)) - y_0||_2^2 + lambda_D * L_D_feat(deg(G(w)), deg(y_0)) + lambda_reg * ||w - w_avg||_2^2.
+      - Restores `G_ema` to its exact original pretrained weights before returning.
+    """
+    t0 = time.perf_counter()
+    torch.manual_seed(int(seed))
+    np.random.seed(int(seed))
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(int(seed))
+
+    G = bundle.G_ema
+    D = bundle.D
+    sz = int(config.data.image_size)
+    force_fp32 = device.type != "cuda"
+    y_target = meas.y_0.detach().clone().to(device)
+    use_d_loss = (D is not None) and (float(d_loss_weight) > 0.0)
+
+    # Restore clean pretrained Generator weights before optimizing this image
+    G.load_state_dict(bundle.orig_g_state, strict=True)
+    G.eval()
+    for p in G.parameters():
+        p.requires_grad_(False)
+
+    c_zero_1 = torch.zeros(1, bundle.c_dim, device=device) if bundle.c_dim > 0 else None
+
+    def _synth_from_latent(lat: torch.Tensor) -> torch.Tensor:
+        if bundle.is_stylegan2:
+            out = G.synthesis(lat, noise_mode="const", force_fp32=force_fp32)
+        else:
+            out = G(lat)
+        if out.shape[-1] != sz or out.shape[-2] != sz:
+            out = F.avg_pool2d(out, kernel_size=out.shape[-1] // sz) if (out.shape[-1] % sz == 0 and out.shape[-1] > sz) else F.interpolate(
+                out, size=(sz, sz), mode="bilinear", align_corners=False
+            )
+        return out
+
+    # Pre-compute detached Discriminator features of the degraded observation y_0
+    d_feats_obs: List[torch.Tensor] = []
+    if use_d_loss and D is not None:
+        with torch.no_grad():
+            deg_obs = _y_vec_to_img_m11(y_target, meas, config)
+            if deg_obs.shape[-1] != bundle.img_resolution:
+                deg_obs_d = F.interpolate(
+                    deg_obs, size=(bundle.img_resolution, bundle.img_resolution), mode="bilinear", align_corners=False
+                )
+            else:
+                deg_obs_d = deg_obs
+            d_feats_obs = [f.detach() for f in _extract_d_features(D, deg_obs_d, bundle.c_dim, bundle.d_extra_arg, force_fp32)]
+
+    # Step 0: Fast batched random restart initialization
+    n_init = max(1, int(n_restarts))
+    with torch.no_grad():
+        z_cand = torch.randn(n_init, bundle.z_dim, device=device)
+        if bundle.is_stylegan2:
+            c_cand = torch.zeros(n_init, bundle.c_dim, device=device) if bundle.c_dim > 0 else None
+            w_cand = G.mapping(z_cand, c_cand, truncation_psi=0.7)
+            x_cand = _synth_from_latent(w_cand)
+        else:
+            w_cand = z_cand
+            x_cand = _synth_from_latent(z_cand)
+        y_cand = meas.H_funcs.H(x_cand)
+        errs = ((y_cand - y_target.expand_as(y_cand)) ** 2).mean(dim=1)
+        best_idx = int(torch.argmin(errs).item())
+        lat_init = w_cand[best_idx : best_idx + 1].detach().clone()
+
+        if bundle.is_stylegan2 and hasattr(G.mapping, "w_avg"):
+            w_avg = G.mapping.w_avg.detach().clone().to(device).view(1, 1, -1).expand_as(lat_init)
+        else:
+            w_avg = torch.zeros_like(lat_init)
+
+    lat = lat_init.requires_grad_(True)
+    n_total = max(20, int(total_nfes))
+    noise_scale = 0.5 if float(meas.sigma_y_01) > 0.0 else 1.0
+    g_blocks = _get_progressive_g_modules(G, bundle.is_stylegan2)
+    n_blk = len(g_blocks)
+
+    if finetune_g:
+        s1 = max(5, int(round(0.30 * n_total)))
+        s2 = max(5, int(round(0.20 * n_total)))
+        s3 = max(5, int(round(0.25 * n_total)))
+        s4 = max(5, n_total - s1 - s2 - s3)
+        stages = [
+            {"iters": s1, "lat_lr": 2e-2, "g_lr": 0.0, "n_unfreeze": 0},
+            {"iters": s2, "lat_lr": 5e-3, "g_lr": 2e-4 * noise_scale, "n_unfreeze": max(1, int(math.ceil(0.4 * n_blk)))},
+            {"iters": s3, "lat_lr": 2e-3, "g_lr": 1e-4 * noise_scale, "n_unfreeze": max(1, int(math.ceil(0.75 * n_blk)))},
+            {"iters": s4, "lat_lr": 1e-3, "g_lr": 5e-5 * noise_scale, "n_unfreeze": n_blk},
+        ]
+    else:
+        stages = [{"iters": n_total, "lat_lr": 2e-2, "g_lr": 0.0, "n_unfreeze": 0}]
+
+    nfe_done = 0
+    report_stride = max(1, n_total // 25)
+    lam_d = float(d_loss_weight)
+
+    try:
+        with torch.enable_grad():
+            for stg in stages:
+                for p in G.parameters():
+                    p.requires_grad_(False)
+
+                param_groups: List[Dict[str, Any]] = [{"params": [lat], "lr": stg["lat_lr"]}]
+                if stg["g_lr"] > 0.0 and stg["n_unfreeze"] > 0:
+                    g_params: List[nn.Parameter] = []
+                    seen_ids = set()
+                    for blk in g_blocks[: stg["n_unfreeze"]]:
+                        for p in blk.parameters():
+                            if id(p) not in seen_ids:
+                                p.requires_grad_(True)
+                                g_params.append(p)
+                                seen_ids.add(id(p))
+                    if g_params:
+                        param_groups.append({"params": g_params, "lr": stg["g_lr"]})
+
+                opt = torch.optim.Adam(param_groups)
+                for _ in range(stg["iters"]):
+                    opt.zero_grad(set_to_none=True)
+                    x_gen = _synth_from_latent(lat)
+                    y_pred = meas.H_funcs.H(x_gen)
+                    loss_meas = F.mse_loss(y_pred, y_target)
+                    loss_reg = 1e-3 * F.mse_loss(lat, w_avg)
+                    loss = loss_meas + loss_reg
+
+                    if use_d_loss and D is not None and d_feats_obs:
+                        deg_gen = _y_vec_to_img_m11(y_pred, meas, config)
+                        if deg_gen.shape[-1] != bundle.img_resolution:
+                            deg_gen_d = F.interpolate(
+                                deg_gen,
+                                size=(bundle.img_resolution, bundle.img_resolution),
+                                mode="bilinear",
+                                align_corners=False,
+                            )
+                        else:
+                            deg_gen_d = deg_gen
+                        d_feats_gen = _extract_d_features(D, deg_gen_d, bundle.c_dim, bundle.d_extra_arg, force_fp32)
+                        if len(d_feats_gen) == len(d_feats_obs) and d_feats_gen:
+                            loss_d = sum(F.l1_loss(fg, fo) for fg, fo in zip(d_feats_gen, d_feats_obs)) / float(len(d_feats_gen))
+                            loss = loss + lam_d * loss_d
+
+                    loss.backward()
+                    opt.step()
+                    nfe_done += 1
+                    if progress_cb is not None and (nfe_done % report_stride == 0 or nfe_done == n_total):
+                        progress_cb(nfe_done, n_total)
+
+        with torch.no_grad():
+            final_m11 = _synth_from_latent(lat).detach()
+    finally:
+        # Always restore clean pretrained weights so subsequent images start identically
+        G.load_state_dict(bundle.orig_g_state, strict=True)
+        for p in G.parameters():
+            p.requires_grad_(False)
+
+    restored_01 = inverse_data_transform(config, final_m11).clamp(0.0, 1.0)
+    return MethodResult(
+        method_id="dgp",
+        restored_01=restored_01,
+        nfes=nfe_done,
+        elapsed_sec=time.perf_counter() - t0,
+        seed=seed,
+        details={
+            "gan_ckpt": os.path.basename(bundle.ckpt_path),
+            "gan_resolution": bundle.img_resolution,
+            "has_discriminator_loss": bool(use_d_loss and len(d_feats_obs) > 0),
+            "d_loss_weight": lam_d,
+            "finetune_g": bool(finetune_g),
+            "n_restarts": n_init,
+        },
+    )
+
+
+def run_dgp_batch(
+    meas_list: List[SharedMeasurement],
+    bundle: StyleGAN2Bundle,
+    config: Any,
+    device: torch.device,
+    total_nfes: int = 600,
+    d_loss_weight: float = 0.5,
+    finetune_g: bool = True,
+    n_restarts: int = 32,
+    seed: int = 1234,
+    progress_cb: Optional[Callable[[int, int], None]] = None,
+) -> List[MethodResult]:
+    """Runs faithful per-image StyleGAN2 DGP sequentially over a chunk, reusing loaded GPU weights."""
+    results: List[MethodResult] = []
+    n_imgs = len(meas_list)
+    total_steps = n_imgs * max(20, int(total_nfes))
+    for i, m_i in enumerate(meas_list):
+        def _img_cb(step_i: int, step_n: int, _idx=i, _tot=total_steps):
+            if progress_cb is not None:
+                progress_cb(_idx * step_n + step_i, _tot)
+
+        res = run_dgp_stylegan2(
+            meas=m_i,
+            bundle=bundle,
+            config=config,
+            device=device,
+            total_nfes=total_nfes,
+            d_loss_weight=d_loss_weight,
+            finetune_g=finetune_g,
+            n_restarts=n_restarts,
+            seed=int(seed) + i,
+            progress_cb=_img_cb,
+        )
+        results.append(res)
+    return results
 
 
 # ─────────────────────────────────────────────────────────────────────────────

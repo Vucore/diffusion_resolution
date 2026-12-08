@@ -194,19 +194,19 @@ TASK_CATALOG: Dict[str, Dict[str, Any]] = {
     },
     "deblur_uni": {
         "name": "Khử mờ đều",
-        "short": "Khử mờ đều 9×9",
+        "short": "Khử mờ đều",
         "icon": "📷",
-        "operator_name": "Deblurring (uniform 9×9)",
-        "desc": "Làm mờ đều $9 \\times 9$ tách biến (biên `zero`, cắt giá trị kỳ dị $< 0.03$).",
+        "operator_name": "Deblurring (uniform)",
+        "desc": "Làm mờ đều tách biến kích thước $k \\times k$ rồi khôi phục lại độ sắc nét.",
         "default_params": {"kernel_size": 9, "boundary": "zero", "zero_threshold": 0.03, "sigma_y": 0.0},
-        "paper_summary": "Paper · Bảng 1–2 (9×9); Bảng 6 (20/100 bước)",
+        "paper_summary": "",
     },
     "deblur_aniso": {
         "name": "Khử mờ Gaussian bất đẳng hướng",
         "short": "Khử mờ bất đẳng hướng",
         "icon": "🌊",
         "operator_name": "Deblurring2D (anisotropic Gaussian)",
-        "desc": "Làm mờ lệch hướng như rung máy (chuẩn paper: $\\sigma_x = 20$ ngang, $\\sigma_y = 1$ dọc).",
+        "desc": "Làm mờ Gaussian lệch hướng như rung máy (độ mờ ngang $\\sigma_x$, độ mờ dọc $\\sigma_y$).",
         "default_params": {
             "kernel_size": 9,
             "sigma_horiz": 20.0,
@@ -215,14 +215,14 @@ TASK_CATALOG: Dict[str, Dict[str, Any]] = {
             "zero_threshold": 0.03,
             "sigma_y": 0.0,
         },
-        "paper_summary": "Paper · Bảng 7–8",
+        "paper_summary": "",
     },
     "deblur_gauss": {
         "name": "Khử mờ Gaussian đẳng hướng",
         "short": "Khử mờ Gaussian",
         "icon": "🌫️",
         "operator_name": "Deblurring (isotropic Gaussian)",
-        "desc": "Làm mờ Gaussian tròn đều theo cả hai chiều ngang – dọc.",
+        "desc": "Làm mờ Gaussian tròn đều kích thước $k \\times k$ với độ rộng $\\sigma_k$ theo cả hai chiều.",
         "default_params": {
             "kernel_size": 5,
             "sigma_kernel": 10.0,
@@ -237,7 +237,7 @@ TASK_CATALOG: Dict[str, Dict[str, Any]] = {
         "short": "Vá ảnh",
         "icon": "🩹",
         "operator_name": "Inpainting (pixel mask)",
-        "desc": "Tái tạo vùng pixel bị che mất (mất ngẫu nhiên 50%, mặt nạ chữ, hộp chữ nhật hoặc tự vẽ).",
+        "desc": "Tái tạo vùng điểm ảnh bị che mất theo mặt nạ $M$ (ngẫu nhiên, mặt nạ chữ hoặc hộp chữ nhật).",
         "default_params": {
             "mask_mode": "random_50",
             "missing_ratio": 0.5,
@@ -255,7 +255,7 @@ TASK_CATALOG: Dict[str, Dict[str, Any]] = {
         "short": "Tô màu ảnh xám",
         "icon": "🎨",
         "operator_name": "Colorization (RGB average)",
-        "desc": "Chuyển ảnh xám bằng trung bình 3 kênh RGB và phục hồi lại ảnh màu.",
+        "desc": "Chuyển ảnh màu sang ảnh xám bằng trung bình 3 kênh ($y = \\frac{R + G + B}{3}$) rồi phục hồi lại màu sắc.",
         "default_params": {"sigma_y": 0.0, "num_seeds": 1},
         "paper_summary": "",
     },
@@ -264,7 +264,7 @@ TASK_CATALOG: Dict[str, Dict[str, Any]] = {
         "short": "Khử nhiễu Gaussian",
         "icon": "🧹",
         "operator_name": "Denoising (H = I)",
-        "desc": "Khử nhiễu Gaussian cộng trực tiếp lên ảnh ($H = I$).",
+        "desc": "Khử nhiễu Gaussian cộng trực tiếp lên ảnh gốc ($y = x + z,\\; H = I$).",
         "default_params": {"sigma_y": 0.75},
         "paper_summary": "",
     },
@@ -273,7 +273,7 @@ TASK_CATALOG: Dict[str, Dict[str, Any]] = {
         "short": "Phép đo nén CS",
         "icon": "📡",
         "operator_name": "WalshHadamardCS (FWHT)",
-        "desc": "Chỉ giữ một phần hệ số biến đổi Walsh-Hadamard rồi phục hồi lại toàn bộ ảnh.",
+        "desc": "Giữ lại một tỷ lệ hệ số biến đổi Walsh–Hadamard ($y = Hx + z$) rồi phục hồi lại toàn bộ ảnh.",
         "default_params": {"keep_ratio": 0.50, "perm_seed": 1234, "sigma_y": 0.0},
         "paper_summary": "",
     },
@@ -545,11 +545,11 @@ METHOD_CATALOG: Dict[str, Dict[str, Any]] = {
     "dgp": {
         "name": "DGP – Deep Generative Prior",
         "short": "DGP",
-        "kind_tag": "GAN · Đang tạm khóa",
+        "kind_tag": "GAN · StyleGAN2 (G+D)",
         "needs_diffusion": False,
         "needs_gan": True,
         "supported_tasks": {"sr_block", "sr_bicubic", "deblur_uni", "deblur_aniso", "deblur_gauss", "inpainting", "color"},
-        "desc": "Tối ưu hóa vector ẩn và tinh chỉnh trọng số mạng GAN (cần checkpoint GAN 64×64 đủ cả G và D).",
+        "desc": "Tối ưu vector ẩn w và mở khóa tinh chỉnh dần các tầng Generator G dùng loss đặc trưng Discriminator D.",
     },
 }
 
@@ -677,16 +677,18 @@ def get_task_provenance(task_id: str, task_params: Dict[str, Any]) -> Tuple[str,
 
 def get_ordered_methods_for_task(task_id: str, include_extensions: bool = True) -> List[str]:
     """
-    Returns distinct runnable comparison methods for the active task
-    (excludes special-case variants like ILVR and locked methods like DGP).
+    Returns distinct comparison methods for the active task
+    (including StyleGAN2 G+D DGP on its 7 supported tasks).
     """
     if task_id in ("sr_block", "sr_bicubic"):
-        return ["baseline", "ddrm", "red_sd", "snips"]
+        return ["baseline", "ddrm", "red_sd", "snips", "dgp"]
     if task_id in ("deblur_uni", "deblur_aniso", "deblur_gauss"):
-        return ["baseline", "h_pinv", "ddrm", "red_sd", "snips"]
+        return ["baseline", "h_pinv", "ddrm", "red_sd", "snips", "dgp"]
     if task_id == "deno":
         return ["baseline", "mmse_1step", "ddrm", "snips"]
-    # inpainting, color, cs
+    if task_id in ("inpainting", "color"):
+        return ["baseline", "ddrm", "snips", "dgp"]
+    # cs
     return ["baseline", "ddrm", "snips"]
 
 

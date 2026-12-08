@@ -109,3 +109,6 @@ Desktop.ini
 *.7z
 *.tmp
 *.bak
+
+# Local AI agent skills
+.agents/
