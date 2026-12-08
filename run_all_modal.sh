@@ -159,7 +159,7 @@ echo ">>> Gộp toàn bộ bảng tổng hợp (tự ghép chung lượt chuẩn
 if [[ "${PULL_RESULTS}" == "true" ]]; then
   echo ">>> Đang tải thư mục /results (CHỈ kéo báo cáo CSV/PNG/ZIP, KHÔNG kéo /models)..."
   mkdir -p ./modal_results
-  "${MODAL_BIN}" volume get "${VOLUME_NAME}" /results ./modal_results
+  "${MODAL_BIN}" volume get --force "${VOLUME_NAME}" /results ./modal_results
   echo "✅ Hoàn tất!"
   echo "   - Bảng đối sánh hợp nhất (ghép đủ chuẩn + SNIPS + DGP): ./modal_results/results/COMBINED_BY_TASK_SUMMARY.csv"
   echo "   - Lịch sử đầy đủ mọi lượt chạy:                         ./modal_results/results/ALL_TASKS_SUMMARY.csv"

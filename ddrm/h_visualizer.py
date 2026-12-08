@@ -785,8 +785,10 @@ def build_comparison_figure_png(
             draw.rectangle([cx, ry, cx + cell_size, ry + cell_size], outline=(203, 213, 225))
             psnr_str = f"{me['psnr']:.2f}dB" if me.get("psnr") is not None else "N/A"
             ssim_str = f"{me['ssim']:.3f}" if me.get("ssim") is not None else "N/A"
+            rt_val = me.get("runtime")
+            rt_str = f"{float(rt_val):.2f}s" if rt_val is not None else "N/A"
             draw.text((cx + 4, ry + cell_size + 4), f"PSNR {psnr_str} | SSIM {ssim_str}", fill=(15, 23, 42), font=font)
-            draw.text((cx + 4, ry + cell_size + 20), f"NFEs: {me['nfes']} | {me['runtime']:.2f}s", fill=(100, 116, 139), font=font)
+            draw.text((cx + 4, ry + cell_size + 20), f"NFEs: {me.get('nfes', 0)} | {rt_str}", fill=(100, 116, 139), font=font)
             col_cursor += 1
 
     buf = io.BytesIO()

@@ -717,7 +717,7 @@ def run_batch(
         image_rows=image_rows,
         title=f"{TASK_CATALOG[task]['short']} | {ds_label} | N={n_total:,}",
         subtitle=actual_cond,
-        cell_size=160,
+        cell_size=192,
     )
     zip_bytes = build_report_zip_bytes(per_image_df, summary_df, config_payload, comp_png, image_rows)
 
@@ -816,12 +816,393 @@ def _merge_results_dir_local(res_root: str) -> Tuple[str, str]:
     return all_csv, comb_csv
 
 
+def _merge_combined_figures_local(
+    res_root: str,
+    cell_size: int = 192,
+    max_rows: int = 8,
+) -> Tuple[List[str], str]:
+    """
+    Pure CPU helper (works identically on Modal Volume and locally on `./modal_results/results`):
+    Stitches preview images from ALL separate runs (`fast` + `snips` + `dgp` + `nodgp` + `all`)
+    sharing the same `(dataset, task_id, sigma_y, n_images)` into ONE publication-ready PNG per task
+    inside `<res_root>/COMBINED_FIGURES/`, plus an offline browsable gallery `COMBINED_FIGURES/index.html`.
+    """
+    import html as _html
+    import io
+    import re
+    import zipfile
+
+    import pandas as pd
+    from PIL import Image
+
+    for cand_ddrm in ("/app/ddrm", os.path.join(os.path.dirname(os.path.abspath(__file__)), "ddrm")):
+        if os.path.isdir(cand_ddrm) and cand_ddrm not in sys.path:
+            sys.path.insert(0, cand_ddrm)
+    from experiment_spec import TASK_CATALOG
+    from h_visualizer import build_comparison_figure_png
+
+    task_rank = {
+        "sr_block": 0, "sr_bicubic": 1, "deblur_uni": 2, "deblur_aniso": 3,
+        "deblur_gauss": 4, "inpainting": 5, "color": 6, "deno": 7, "cs": 8,
+    }
+    method_rank = {
+        "baseline": 0, "h_pinv": 1, "mmse_1step": 2,
+        "ddrm": 3, "red_sd": 4, "dgp": 5, "snips": 6,
+    }
+
+    # 1. Discover valid run directories and group by (ds_label, task_id, sig_norm, n_images)
+    groups: Dict[Tuple[str, str, Any, int], List[Dict[str, Any]]] = {}
+    for entry in sorted(os.listdir(res_root)):
+        sub_dir = os.path.join(res_root, entry)
+        if not os.path.isdir(sub_dir):
+            continue
+        zip_path = os.path.join(sub_dir, "report.zip")
+        per_csv = os.path.join(sub_dir, "per_image_metrics.csv")
+        cfg_path = os.path.join(sub_dir, "experiment_config.json")
+        if not (os.path.isfile(zip_path) and os.path.isfile(per_csv) and os.path.isfile(cfg_path)):
+            continue
+        try:
+            with open(cfg_path, "r", encoding="utf-8") as f:
+                meta = json.load(f)
+        except Exception:
+            continue
+        ds_label = str(meta.get("dataset") or meta.get("dataset_label") or "Unknown")
+        task_id = str(meta.get("task_id") or "")
+        if not task_id:
+            continue
+        tp = meta.get("task_params", {})
+        raw_sig = tp.get("sigma_y", None)
+        if raw_sig is None or raw_sig == "":
+            sig_norm: Any = ""
+        else:
+            try:
+                sig_norm = round(float(raw_sig), 6)
+            except (TypeError, ValueError):
+                sig_norm = str(raw_sig)
+        try:
+            n_imgs = int(meta.get("n_images") or 0)
+        except (TypeError, ValueError):
+            n_imgs = 0
+        ts_val = str(meta.get("timestamp", entry)).replace("-", "").replace(":", "")
+        gkey = (ds_label, task_id, sig_norm, n_imgs)
+        groups.setdefault(gkey, []).append({
+            "entry": entry,
+            "ts": ts_val,
+            "zip_path": zip_path,
+            "per_csv": per_csv,
+            "meta": meta,
+        })
+
+    if not groups:
+        return [], ""
+
+    # Load unified summary CSV (if present) so index.html shows the full metrics table right above each figure
+    comb_csv_path = os.path.join(res_root, "COMBINED_BY_TASK_SUMMARY.csv")
+    comb_summary_df = pd.read_csv(comb_csv_path) if os.path.isfile(comb_csv_path) else pd.DataFrame()
+
+    out_fig_dir = os.path.join(res_root, "COMBINED_FIGURES")
+    os.makedirs(out_fig_dir, exist_ok=True)
+
+    def _slug(s: str) -> str:
+        low = s.lower()
+        if "ffhq" in low:
+            return "ffhq"
+        if "celeba" in low:
+            return "celeba"
+        return re.sub(r"[^a-z0-9]+", "_", low).strip("_") or "ds"
+
+    def _find_method_img(zf: zipfile.ZipFile, name_set: List[str], stem: str, mid: str, seed_val: Any) -> Optional[Image.Image]:
+        safe_m = str(mid).replace("/", "_")
+        candidates: List[str] = []
+        if seed_val is not None and not pd.isna(seed_val):
+            try:
+                candidates.append(f"images/{stem}_{safe_m}_s{int(round(float(seed_val)))}.png")
+            except (TypeError, ValueError):
+                pass
+        candidates.append(f"images/{stem}_{safe_m}.png")
+        for c_name in candidates:
+            if c_name in name_set:
+                with zf.open(c_name) as fp:
+                    return Image.open(io.BytesIO(fp.read())).convert("RGB")
+        prefix = f"images/{stem}_{safe_m}_s"
+        for zn in name_set:
+            if zn.startswith(prefix) and zn.endswith(".png"):
+                with zf.open(zn) as fp:
+                    return Image.open(io.BytesIO(fp.read())).convert("RGB")
+        return None
+
+    sorted_gkeys = sorted(
+        groups.keys(),
+        key=lambda k: (k[0], task_rank.get(k[1], 99), float(k[2]) if isinstance(k[2], (int, float)) else -1.0, k[3]),
+    )
+
+    saved_pngs: List[str] = []
+    gallery_cards: List[Dict[str, Any]] = []
+
+    for gkey in sorted_gkeys:
+        ds_label, task_id, sig_norm, n_imgs = gkey
+        runs = sorted(groups[gkey], key=lambda r: (r["ts"], r["entry"]))
+
+        # Per preview image: {image_name -> {"orig_pil", "deg_pil", "methods": {method_display -> entry_dict}}}
+        row_order: List[str] = []
+        row_store: Dict[str, Dict[str, Any]] = {}
+        method_catalog_meta: Dict[str, Tuple[int, int, str]] = {}  # display -> (method_rank, nfes, display)
+
+        for run in runs:
+            try:
+                per_df = pd.read_csv(run["per_csv"])
+            except Exception:
+                continue
+            if per_df.empty or "image_name" not in per_df.columns:
+                continue
+
+            # Index metrics rows for quick lookup: (image_name, method_display) -> row dict
+            img_names_in_run = list(dict.fromkeys(per_df["image_name"].astype(str).tolist()))[: int(max_rows)]
+            sub_df = per_df[per_df["image_name"].astype(str).isin(img_names_in_run)]
+
+            with zipfile.ZipFile(run["zip_path"], "r") as zf:
+                z_names = zf.namelist()
+                z_set = set(z_names)
+                for img_name in img_names_in_run:
+                    stem = img_name.rsplit(".", 1)[0]
+                    orig_z = f"images/{stem}_orig.png"
+                    deg_z = f"images/{stem}_degraded_y0.png"
+                    if deg_z not in z_set:
+                        continue
+
+                    if img_name not in row_store:
+                        row_order.append(img_name)
+                        row_store[img_name] = {"orig_pil": None, "deg_pil": None, "methods": {}}
+
+                    if orig_z in z_set:
+                        with zf.open(orig_z) as fp:
+                            row_store[img_name]["orig_pil"] = Image.open(io.BytesIO(fp.read())).convert("RGB")
+                    with zf.open(deg_z) as fp:
+                        row_store[img_name]["deg_pil"] = Image.open(io.BytesIO(fp.read())).convert("RGB")
+
+                    img_sub = sub_df[sub_df["image_name"].astype(str) == img_name]
+                    for _, mrow in img_sub.iterrows():
+                        m_disp = str(mrow.get("method_display", ""))
+                        m_id = str(mrow.get("method_id", ""))
+                        if not m_disp or not m_id:
+                            continue
+                        pil_m = _find_method_img(zf, z_names, stem, m_id, mrow.get("sampler_seed"))
+                        if pil_m is None:
+                            continue
+                        nfes_v = int(round(float(mrow["nfes"]))) if pd.notna(mrow.get("nfes")) else 0
+                        psnr_v = float(mrow["psnr"]) if pd.notna(mrow.get("psnr")) else None
+                        ssim_v = float(mrow["ssim"]) if pd.notna(mrow.get("ssim")) else None
+                        rt_v = float(mrow["runtime_sec"]) if pd.notna(mrow.get("runtime_sec")) else 0.0
+                        row_store[img_name]["methods"][m_disp] = {
+                            "method_id": m_id,
+                            "name": m_disp,
+                            "pil": pil_m,
+                            "psnr": psnr_v,
+                            "ssim": ssim_v,
+                            "nfes": nfes_v,
+                            "runtime": rt_v,
+                        }
+                        method_catalog_meta[m_disp] = (method_rank.get(m_id, 50), nfes_v, m_disp)
+
+        if not row_order or not method_catalog_meta:
+            continue
+
+        ordered_displays = sorted(method_catalog_meta.keys(), key=lambda d: method_catalog_meta[d])
+        placeholder_pil = Image.new("RGB", (64, 64), (226, 232, 240))
+
+        image_rows: List[Dict[str, Any]] = []
+        for img_name in row_order[: int(max_rows)]:
+            rinfo = row_store[img_name]
+            if rinfo["deg_pil"] is None:
+                continue
+            entries_row = []
+            for m_disp in ordered_displays:
+                me = rinfo["methods"].get(m_disp)
+                if me is None:
+                    me = {
+                        "method_id": "missing",
+                        "name": m_disp,
+                        "pil": placeholder_pil,
+                        "psnr": None,
+                        "ssim": None,
+                        "nfes": method_catalog_meta[m_disp][1],
+                        "runtime": None,
+                    }
+                entries_row.append(me)
+            image_rows.append({
+                "image_name": img_name,
+                "orig_pil": rinfo["orig_pil"],
+                "deg_pil": rinfo["deg_pil"],
+                "method_entries": entries_row,
+            })
+
+        if not image_rows:
+            continue
+
+        sig_tag = "0" if (isinstance(sig_norm, (int, float)) and abs(float(sig_norm)) < 1e-9) else (f"{sig_norm:g}" if isinstance(sig_norm, (int, float)) else "na")
+        t_meta = TASK_CATALOG.get(task_id, {})
+        t_short = t_meta.get("short", task_id)
+        t_name = t_meta.get("name", task_id)
+        png_filename = f"{_slug(ds_label)}_{task_id}_sig{sig_tag}_{n_imgs}imgs.png"
+        png_path = os.path.join(out_fig_dir, png_filename)
+
+        subtitle = f"σ_y = {sig_tag} · Gộp {len(ordered_displays)} phương pháp: " + " | ".join(ordered_displays)
+        png_bytes = build_comparison_figure_png(
+            image_rows=image_rows,
+            title=f"{t_short} ({task_id}) | {ds_label} | N={n_imgs:,} ảnh",
+            subtitle=subtitle,
+            cell_size=int(cell_size),
+        )
+        with open(png_path, "wb") as f:
+            f.write(png_bytes)
+        saved_pngs.append(png_path)
+
+        # Slice summary rows for this group to embed cleanly into index.html
+        tbl_html = ""
+        if not comb_summary_df.empty:
+            sub_s = comb_summary_df[
+                (comb_summary_df["Bộ dữ liệu"].astype(str) == str(ds_label))
+                & (comb_summary_df["Tác vụ"].astype(str) == str(task_id))
+                & (comb_summary_df["Số ảnh"].astype(str) == str(n_imgs))
+            ].copy()
+            if isinstance(sig_norm, (int, float)) and "Nhiễu σ_y" in sub_s.columns:
+                sig_col = pd.to_numeric(sub_s["Nhiễu σ_y"], errors="coerce")
+                sub_s = sub_s[(sig_col - float(sig_norm)).abs() < 1e-5]
+            if not sub_s.empty:
+                keep_cols = [
+                    c for c in (
+                        "Phương pháp", "PSNR TB (dB)", "PSNR ±", "SSIM TB", "SSIM ±",
+                        "KID (×10³)", "FID", "NFEs", "Thời gian TB (s)", "PSNR vùng mất (dB)",
+                    ) if c in sub_s.columns
+                ]
+                if keep_cols:
+                    tbl_html = sub_s[keep_cols].to_html(index=False, border=0, classes="metrics-tbl", na_rep="—")
+
+        gallery_cards.append({
+            "ds_label": ds_label,
+            "ds_slug": _slug(ds_label),
+            "task_id": task_id,
+            "task_name": t_name,
+            "sig_tag": sig_tag,
+            "n_imgs": n_imgs,
+            "methods": ordered_displays,
+            "png_filename": png_filename,
+            "tbl_html": tbl_html,
+        })
+
+    # Build clean offline HTML viewer (`COMBINED_FIGURES/index.html`)
+    html_path = os.path.join(out_fig_dir, "index.html")
+    ds_options = sorted(set(c["ds_label"] for c in gallery_cards))
+    n_options = sorted(set(c["n_imgs"] for c in gallery_cards))
+
+    cards_markup = []
+    for c in gallery_cards:
+        pills = "".join(f'<span class="pill">{_html.escape(m)}</span>' for m in c["methods"])
+        cards_markup.append(
+            f'<section class="card" data-ds="{_html.escape(c["ds_label"])}" data-n="{c["n_imgs"]}">'
+            f'  <div class="card-head">'
+            f'    <div>'
+            f'      <h2>{_html.escape(c["task_name"])} <code>{_html.escape(c["task_id"])}</code></h2>'
+            f'      <div class="meta">{_html.escape(c["ds_label"])} · σ<sub>y</sub> = {_html.escape(c["sig_tag"])} · N = {c["n_imgs"]:,} ảnh · {len(c["methods"])} phương pháp</div>'
+            f'    </div>'
+            f'    <a class="dl-btn" href="{_html.escape(c["png_filename"])}" download>⬇ Tải PNG gốc</a>'
+            f'  </div>'
+            f'  <div class="pills">{pills}</div>'
+            f'  <div class="tbl-wrap">{c["tbl_html"]}</div>'
+            f'  <a href="{_html.escape(c["png_filename"])}" target="_blank" title="Bấm để mở ảnh toàn màn hình">'
+            f'    <img class="fig-img" src="{_html.escape(c["png_filename"])}" loading="lazy" alt="{_html.escape(c["png_filename"])}" />'
+            f'  </a>'
+            f'</section>'
+        )
+
+    ds_btns = '<button class="flt active" data-fds="ALL">Tất cả bộ dữ liệu</button>' + "".join(
+        f'<button class="flt" data-fds="{_html.escape(d)}">{_html.escape(d)}</button>' for d in ds_options
+    )
+    n_btns = '<button class="flt-n active" data-fn="ALL">Mọi N</button>' + "".join(
+        f'<button class="flt-n" data-fn="{nv}">N = {nv:,}</button>' for nv in n_options
+    )
+
+    index_html = f"""<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>AI Diffusion Studio — Bộ Ảnh Đối Sánh Hợp Nhất ({len(gallery_cards)} tác vụ)</title>
+  <style>
+    :root {{ --bg:#f8fafc; --card:#ffffff; --ink:#0f172a; --muted:#475569; --line:#e2e8f0; --accent:#2563eb; }}
+    * {{ box-sizing:border-box; }}
+    body {{ margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--ink); }}
+    header {{ background:#0f172a; color:#fff; padding:20px 28px; position:sticky; top:0; z-index:10; box-shadow:0 2px 10px rgba(0,0,0,.12); }}
+    header h1 {{ margin:0 0 6px; font-size:20px; }}
+    header p {{ margin:0; color:#cbd5e1; font-size:13px; }}
+    .toolbar {{ display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; align-items:center; }}
+    .flt, .flt-n {{ border:1px solid #334155; background:#1e293b; color:#e2e8f0; padding:5px 11px; border-radius:999px; cursor:pointer; font-size:12px; }}
+    .flt.active, .flt-n.active {{ background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; }}
+    main {{ max-width:1680px; margin:20px auto; padding:0 20px 48px; display:flex; flex-direction:column; gap:22px; }}
+    .card {{ background:var(--card); border:1px solid var(--line); border-radius:12px; padding:18px 20px; box-shadow:0 1px 3px rgba(15,23,42,.05); }}
+    .card-head {{ display:flex; justify-content:space-between; align-items:flex-start; gap:12px; flex-wrap:wrap; }}
+    .card-head h2 {{ margin:0; font-size:18px; }}
+    .card-head code {{ font-size:12px; background:#f1f5f9; padding:2px 6px; border-radius:6px; color:#334155; }}
+    .meta {{ color:var(--muted); font-size:13px; margin-top:4px; }}
+    .dl-btn {{ text-decoration:none; background:#eff6ff; color:var(--accent); border:1px solid #bfdbfe; padding:6px 12px; border-radius:8px; font-size:13px; font-weight:600; }}
+    .dl-btn:hover {{ background:#dbeafe; }}
+    .pills {{ display:flex; flex-wrap:wrap; gap:6px; margin:10px 0 12px; }}
+    .pill {{ font-size:11.5px; background:#f1f5f9; color:#334155; padding:3px 9px; border-radius:999px; border:1px solid var(--line); }}
+    .tbl-wrap {{ overflow-x:auto; margin-bottom:14px; }}
+    .metrics-tbl {{ width:100%; border-collapse:collapse; font-size:12.5px; }}
+    .metrics-tbl th, .metrics-tbl td {{ text-align:right; padding:6px 10px; border-bottom:1px solid var(--line); white-space:nowrap; }}
+    .metrics-tbl th:first-child, .metrics-tbl td:first-child {{ text-align:left; font-weight:600; }}
+    .metrics-tbl thead th {{ background:#f8fafc; color:#334155; font-weight:600; }}
+    .fig-img {{ width:100%; height:auto; border-radius:8px; border:1px solid var(--line); display:block; image-rendering:pixelated; }}
+    .hidden {{ display:none; }}
+  </style>
+</head>
+<body>
+  <header>
+    <h1>🖼️ AI Diffusion Studio — Bộ Ảnh Đối Sánh Hợp Nhất ({len(gallery_cards)} nhóm tác vụ)</h1>
+    <p>Tự động ghép chung mọi lượt chạy (Chuẩn + SNIPS + DGP) lên cùng 1 hàng · Bấm vào ảnh để phóng to toàn màn hình · Bảng CSV gốc: <code>../COMBINED_BY_TASK_SUMMARY.csv</code></p>
+    <div class="toolbar">{ds_btns} <span style="color:#64748b">|</span> {n_btns}</div>
+  </header>
+  <main>
+    {''.join(cards_markup)}
+  </main>
+  <script>
+    let curDs = 'ALL', curN = 'ALL';
+    function applyFilter() {{
+      document.querySelectorAll('.card').forEach(el => {{
+        const okDs = curDs === 'ALL' || el.dataset.ds === curDs;
+        const okN = curN === 'ALL' || el.dataset.n === curN;
+        el.classList.toggle('hidden', !(okDs && okN));
+      }});
+    }}
+    document.querySelectorAll('.flt').forEach(b => b.addEventListener('click', () => {{
+      document.querySelectorAll('.flt').forEach(x => x.classList.remove('active'));
+      b.classList.add('active'); curDs = b.dataset.fds; applyFilter();
+    }}));
+    document.querySelectorAll('.flt-n').forEach(b => b.addEventListener('click', () => {{
+      document.querySelectorAll('.flt-n').forEach(x => x.classList.remove('active'));
+      b.classList.add('active'); curN = b.dataset.fn; applyFilter();
+    }}));
+  </script>
+</body>
+</html>
+"""
+    with open(html_path, "w", encoding="utf-8") as f:
+        f.write(index_html)
+
+    return saved_pngs, html_path
+
+
 @app.function(
     volumes={"/vol": vol},
-    timeout=300,
+    timeout=600,
 )
-def merge_results():
-    """Combines all `/vol/results/*/task_summary.csv` (including separate non-DGP + DGP runs) into unified CSVs."""
+def merge_results(max_rows: int = 8):
+    """
+    Combines all `/vol/results/*` runs (including separate `fast`, `snips`, and `dgp` runs) into:
+      1) `ALL_TASKS_SUMMARY.csv` & `COMBINED_BY_TASK_SUMMARY.csv` (unified metrics tables)
+      2) `COMBINED_FIGURES/*.png` + `COMBINED_FIGURES/index.html` (stitched side-by-side comparison grids)
+    """
     import pandas as pd
 
     vol.reload()
@@ -835,11 +1216,18 @@ def merge_results():
         print("Chưa tìm thấy file task_summary.csv nào trong /vol/results.")
         return
 
+    saved_pngs, gallery_html = _merge_combined_figures_local(res_root, max_rows=max(1, int(max_rows)))
     vol.commit()
+
     comb_df = pd.read_csv(comb_csv)
-    print(f"✅ Đã gộp toàn bộ kết quả -> {all_csv}")
-    print(f"✅ Bảng đối sánh hợp nhất (tự ghép lượt không-DGP + lượt DGP theo từng tác vụ) -> {comb_csv}")
-    print(comb_df.to_string(index=False))
+    print(f"✅ Đã gộp toàn bộ bảng metrics -> {all_csv}")
+    print(f"✅ Bảng đối sánh hợp nhất (ghép chuẩn + SNIPS + DGP) -> {comb_csv}")
+    if saved_pngs:
+        print(f"✅ Đã tự động ghép {len(saved_pngs)} ảnh lưới đối sánh đầy đủ -> {os.path.dirname(saved_pngs[0])}/")
+        for p in saved_pngs:
+            print(f"   🖼️  {os.path.basename(p)}")
+        print(f"✅ Trang xem tổng hợp toàn bộ ảnh + bảng -> {gallery_html}")
+    print("\n" + comb_df.to_string(index=False))
 
 
 # ─────────────────────────────────────────────────────────────────────────────

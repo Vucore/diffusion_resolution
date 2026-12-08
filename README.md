@@ -149,7 +149,7 @@ DETACH=true DATASET=celeba N_IMAGES=1000 ./run_snips_modal.sh
 - `MAX_PARALLEL=2` (hạ số GPU song song nếu tài khoản Modal báo `Limit hit`).
 - `TASK=sr_block SIGMA_Y=0.05 ./run_snips_modal.sh` (chạy lẻ 1 tác vụ cụ thể cho SNIPS hoặc DGP).
 
-### Bước 4: Gộp bảng & tải kết quả về máy
+### Bước 4: Gộp bảng CSV + ghép ảnh so sánh & tải về máy
 > ⚠️ **Lưu ý bảo mật:** Luôn chỉ kéo thư mục `/results`, **không** kéo `/models` (chứa file `.pkl`).
 
 ```bash
@@ -157,14 +157,18 @@ DETACH=true DATASET=celeba N_IMAGES=1000 ./run_snips_modal.sh
 .venv/bin/modal app list
 .venv/bin/modal app stop <app-id>
 
-# Gộp chắc chắn toàn bộ các lượt chạy & kéo báo cáo về ./modal_results
-.venv/bin/modal run modal_app.py::merge_results
-.venv/bin/modal volume get ddrm-face64-vol /results ./modal_results
+# Gộp TẤT CẢ bảng CSV + tự động ghép ảnh PNG từ 3 lượt (chuẩn + SNIPS + DGP) & kéo về ./modal_results:
+./merge_modal_results.sh
+
+# Hoặc chỉ tải siêu nhanh bộ báo cáo cuối (~2 giây) & mở thẳng trang xem ảnh trong trình duyệt:
+SUMMARY_ONLY=true OPEN_GALLERY=true ./merge_modal_results.sh
 ```
 
-Hai file tổng hợp nằm tại:
-- `./modal_results/results/COMBINED_BY_TASK_SUMMARY.csv` — **bảng đối sánh hợp nhất duy nhất** (tự ghép chung lượt chuẩn + SNIPS + DGP theo từng `(Bộ dữ liệu, Tác vụ, Nhiễu σ_y, Số ảnh)`).
-- `./modal_results/results/ALL_TASKS_SUMMARY.csv` — lịch sử đầy đủ mọi lượt chạy.
+Kết quả tải về tại `./modal_results/results/`:
+- `COMBINED_BY_TASK_SUMMARY.csv` — **1 bảng CSV duy nhất** ghép đủ mọi phương pháp (`chuẩn + SNIPS + DGP`) theo từng `(Bộ dữ liệu, Tác vụ, Nhiễu σ_y, Số ảnh)`.
+- `COMBINED_FIGURES/*.png` — **mỗi tác vụ 1 ảnh PNG duy nhất** ghép sẵn mọi cột đối sánh trên cùng 1 hàng (phóng chuẩn `192×192`, dùng `MAX_ROWS=4` nếu muốn bản gọn 4 hàng cho báo cáo).
+- `COMBINED_FIGURES/index.html` — trang xem offline tổng hợp toàn bộ ảnh + bảng metrics (bấm đúp để mở trên trình duyệt).
+- `ALL_TASKS_SUMMARY.csv` — lịch sử đầy đủ mọi lượt chạy.
 
 ---
 
@@ -177,6 +181,7 @@ diffusion_resolution/
 ├── run_all_modal.sh              # Chạy 9 tác vụ × các đối sánh chuẩn (trừ SNIPS & DGP)
 ├── run_snips_modal.sh            # Chạy riêng SNIPS (9 tác vụ, đã tối ưu)
 ├── run_dgp_modal.sh              # Chạy riêng DGP StyleGAN2 (7 tác vụ, đã tối ưu)
+├── merge_modal_results.sh        # Gộp CSV + tự động ghép ảnh PNG từ 3 lượt & tải về ./modal_results
 ├── requirements.txt              # Danh sách thư viện Python
 ├── generate_degraded_dataset.py  # Script tạo 90 ảnh hư tổn mẫu Test_Degraded/
 ├── ckpt_708000.pth               # Checkpoint UNet 64x64 (tự tải, nằm trong .gitignore)

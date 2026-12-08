@@ -84,7 +84,7 @@ if [[ -n "${TASK}" ]]; then
     "${MODAL_BIN}" run modal_app.py::merge_results
     if [[ "${PULL_RESULTS}" == "true" ]]; then
       mkdir -p ./modal_results
-      "${MODAL_BIN}" volume get "${VOLUME_NAME}" /results ./modal_results
+      "${MODAL_BIN}" volume get --force "${VOLUME_NAME}" /results ./modal_results
       echo "✅ Đã gộp vào ./modal_results/results/COMBINED_BY_TASK_SUMMARY.csv"
     fi
   fi
@@ -185,7 +185,7 @@ if [[ "${PULL_RESULTS}" == "true" ]]; then
   echo ""
   echo ">>> Đang tải thư mục /results (CHỈ kéo báo cáo CSV/PNG/ZIP, KHÔNG kéo /models)..."
   mkdir -p ./modal_results
-  "${MODAL_BIN}" volume get "${VOLUME_NAME}" /results ./modal_results
+  "${MODAL_BIN}" volume get --force "${VOLUME_NAME}" /results ./modal_results
   echo "✅ Hoàn tất!"
   echo "   - Bảng đối sánh hợp nhất (ghép chung không-DGP + DGP): ./modal_results/results/COMBINED_BY_TASK_SUMMARY.csv"
   echo "   - Lịch sử đầy đủ mọi lượt chạy:                      ./modal_results/results/ALL_TASKS_SUMMARY.csv"
