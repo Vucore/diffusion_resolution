@@ -1,173 +1,191 @@
 # ✨ AI Diffusion Studio — Khôi phục ảnh (DDRM) & Sinh ảnh (DDIM / DDPM)
 
-Ứng dụng web tương tác xây dựng trên **Streamlit** và **PyTorch**, trình diễn hai bài toán cốt lõi của mô hình khuếch tán (Diffusion Models) trên tập ảnh khuôn mặt $64 \times 64$ (CelebA-HQ):
-
-1. **Khôi phục ảnh không cần huấn luyện lại (DDRM — Denoising Diffusion Restoration Models)**: Giải các bài toán suy thoái tuyến tính bằng phân rã SVD.
-2. **Sinh ảnh từ nhiễu & So sánh trực quan (DDIM vs DDPM)**: Đối chiếu trực tiếp tốc độ hội tụ giữa **DDIM** (~20 bước) và **DDPM** nguyên bản (cần $T = 1000$ bước).
+Ứng dụng web tương tác (**Streamlit + PyTorch**) và hệ thống đánh giá quy mô lớn trên **Modal Cloud GPU (NVIDIA L4)** cho bài toán khôi phục ảnh tuyến tính không cần huấn luyện lại (**DDRM**) và so sánh **7 phương pháp** trên **9 tác vụ** ở độ phân giải khuôn mặt $64 \times 64$, kèm tab đối chiếu sinh ảnh **DDIM vs DDPM**.
 
 ---
 
-## 🌟 Tính năng chính
+## 1. Dữ liệu sử dụng (Datasets)
 
-### 🛠️ Tab 1: Phục hồi ảnh (DDRM)
-- **9 tác vụ khôi phục ảnh**:
-  - `sr4` — Tăng nét 4x (Super-Resolution x4)
-  - `sr2` — Tăng nét 2x (Super-Resolution x2)
-  - `deno` — Khử hạt nhiễu (Denoising)
-  - `deblur_gauss` — Khử mờ ống kính (Gaussian Blur)
-  - `deblur_uni` — Khử mờ đều (Uniform Blur)
-  - `deblur_aniso` — Khử mờ rung tay (Motion Blur)
-  - `inp` — Vá ảnh che khuyết (Inpainting)
-  - `inp_lolcat` — Vá chữ nghệ thuật (Lolcat Mask)
-  - `color` — Tô màu ảnh đen trắng (Colorization)
-- **3 nguồn ảnh đầu vào**: Ảnh mẫu (`Test/`), Bộ ảnh hư tổn sẵn (`Test_Degraded/`), hoặc tải ảnh bất kỳ từ máy tính.
-- **2 chế độ thực hiện**: Mô phỏng suy thoái từ ảnh gốc (hiển thị 3 cột) và Khôi phục trực tiếp ảnh hư tổn sẵn (hiển thị 2 cột).
-- **Thanh trượt Before / After**: Kéo so sánh trực tiếp trước & sau khi khôi phục và tải xuống ảnh `.png`.
+| Tập dữ liệu | Vai trò | Số lượng & Kích thước | Vị trí / Nguồn |
+| :--- | :--- | :--- | :--- |
+| **FFHQ (Train)** | Huấn luyện mô hình khuếch tán `ckpt_708000.pth` | ~47.000 ảnh · $64 \times 64$ | [`marcosv/ffhq-dataset`](https://huggingface.co/datasets/marcosv/ffhq-dataset) |
+| **FFHQ (`Test/`)** | Đánh giá **trong miền (In-domain)** cho cả 7 phương pháp (gồm cả DGP) | **3.000 ảnh** · $64 \times 64$ | Local: `Test/` · Modal: `/vol/Test/` |
+| **CelebA-HQ (`validation`)** | Đánh giá **chéo miền (Cross-domain)** cho nhóm Diffusion *(bỏ DGP để tránh lộ dữ liệu train CelebA)* | **1.000 ảnh** · $64 \times 64$ *(tải tự động từ split `validation` 2.000 ảnh)* | Modal: `/vol/celeba_hq_64/` ([`mattymchen/celeba-hq`](https://huggingface.co/datasets/mattymchen/celeba-hq)) |
+| **Ảnh hư tổn mẫu** | Demo nhanh khôi phục trực tiếp trên Web UI | 90 ảnh (9 lỗi × 10 ảnh) | Local: `Test_Degraded/` *(tạo bằng `generate_degraded_dataset.py`)* |
 
-### 🎨 Tab 2: Sinh ảnh (DDIM & DDPM)
-- **3 chế độ chạy**:
-  - `⚖️ So sánh cả hai (DDIM vs DDPM)` trên cùng một `Seed` nhiễu khởi tạo $\mathcal{N}(0, I)$.
-  - `⚡ Chỉ chạy DDIM` (lấy mẫu phi Markov — cho ảnh nét ở ~20 bước).
-  - `🐢 Chỉ chạy DDPM` (chuỗi Markov nguyên bản Ho et al., 2020 — cần đủ $T = 1000$ bước mới khử sạch nhiễu).
-- **Thanh trượt xem từng bước 60 FPS**: Kéo chuột để quan sát tức thì quá trình khử nhiễu từ Bước 0 (100% nhiễu) tới bước cuối.
-- **Thanh trượt đặt chồng DDPM vs DDIM** khi chạy so sánh song song.
-
-### 📖 Tab 3: Hướng dẫn & Giới thiệu
-- Bảng tóm tắt so sánh nhanh giữa **DDRM**, **DDIM** và **DDPM**.
-
-### ⚡ Tăng tốc phần cứng linh hoạt
-- Tự động phát hiện và cho phép chuyển đổi giữa **Apple Silicon (`mps`)**, **NVIDIA GPU (`cuda`)**, và **`cpu`** ngay trên Sidebar.
+> **Nguyên tắc so sánh công bằng:** Mọi lượt chạy trên Modal đều sắp xếp ảnh cố định theo tên file (`sorted(...)[:N]`) và dùng chung `SEED=1234` (`measurement_seed = 1234 + idx`) nên tất cả các phương pháp (kể cả khi chạy tách script) đều đánh giá trên **cùng ảnh gốc $x$ và cùng phép đo $y_0$ đến từng pixel**.
 
 ---
 
-## 📁 Cấu trúc thư mục dự án
+## 2. Checkpoints & Cấu hình mô hình
 
-```text
-diffusion_resolution/
-├── app.py                        # Điểm khởi chạy ứng dụng Streamlit
-├── requirements.txt              # Danh sách thư viện Python cần thiết
-├── .gitignore                    # Cấu hình loại trừ checkpoint lớn, .venv, cache
-├── generate_degraded_dataset.py  # Script tạo bộ ảnh hư tổn mẫu Test_Degraded/
-├── ckpt_708000.pth               # (Tự tải / đặt vào đây - KHÔNG đẩy lên Git)
-├── ddrm/
-│   ├── streamlit_app.py          # Giao diện & pipeline DDRM / DDIM / DDPM
-│   ├── configs/custom.yml        # Cấu hình mô hình 64x64 (CelebA_HQ)
-│   ├── functions/                # Toán tử suy thoái SVD & hàm lấy mẫu
-│   ├── models/                   # Kiến trúc mạng UNet
-│   ├── runners/                  # Bộ điều phối suy luận DDRM
-│   └── README.md                 # Tài liệu gốc của DDRM CLI
-├── ddim-custom/                  # Mã nguồn huấn luyện & lấy mẫu DDIM/DDPM CLI
-│   └── README.md
-├── Test/                         # Kho ảnh mẫu khuôn mặt 64x64
-├── Test_Degraded/                # 90 ảnh hư tổn sẵn chia theo 9 thư mục lỗi
-└── paper/                        # Các bài báo tham khảo (DDIM, DDRM, SR3, PGDiff)
-```
+| Tệp / Mô hình | Vai trò & Kiến trúc | Dung lượng | Cách chuẩn bị |
+| :--- | :--- | :---: | :--- |
+| **`ckpt_708000.pth`** | Mạng UNet khuếch tán vô điều kiện cho **DDRM, RED-SD, SNIPS, MMSE 1 bước, DDIM/DDPM**.<br>Cấu hình: [`ddrm/configs/custom.yml`](ddrm/configs/custom.yml) (`ch=128`, `ch_mult=[1,2,2,2,4]`, `attn=[16]`, $T=1000$, $\beta \in [10^{-4}, 0.02]$) | ~1.26 GB | [Tải từ Google Drive](https://drive.google.com/file/d/1gq9pUu9SShxSr-htUHHx86MBz4fV8Tu1/view?usp=sharing) rồi đặt tại thư mục gốc `diffusion_resolution/ckpt_708000.pth` *(không đẩy lên Git)* |
+| **`diffusion-stylegan2-celeba.pkl`** | Mạng GAN tiền huấn luyện **StyleGAN2 ($G_{\text{ema}} + D$)** $64 \times 64$ cho phương pháp **DGP** (từ [`zhendongw/diffusion-gan`](https://huggingface.co/zhendongw/diffusion-gan)) | ~319 MB | **Chỉ tải & chạy tự động trên Modal Cloud** (`/vol/models/`) thông qua `modal_app.py::setup_assets` *(khuyến nghị không tải `.pkl` về máy cá nhân)* |
+| **Inception-v3 (`torch-fidelity`)** | Tính chỉ số phân bố **KID ($\times 10^3$)** và **FID** (khi $N \ge 20$) | ~95 MB | Tự động tải & cache tại `/vol/cache/torch/` |
 
 ---
 
-## 💻 Yêu cầu hệ thống
+## 3. 9 Tác vụ & 7 Phương pháp đối sánh
 
-- **Python**: `3.10` – `3.11` (khuyên dùng **Python 3.11**).
-- **RAM**: Tối thiểu `8 GB`.
-- **Phần cứng (khuyên dùng)**: Apple Silicon (`mps`) hoặc GPU NVIDIA (`cuda`) để chạy nhanh, đặc biệt khi demo DDPM ở $T = 1000$ bước (vẫn chạy được trên `cpu` nhưng sẽ chậm hơn).
+### 7 phương pháp
+| Phương pháp | Mã (`method_id`) | NFEs mặc định | Mô tả ngắn |
+| :--- | :--- | :---: | :--- |
+| **Đối chứng cơ bản** | `baseline` | 0 | Phóng Bicubic (SR), ảnh mờ/nhiễu/xám đầu vào, nội suy điều hòa (Vá ảnh), $H^\dagger y$ (CS) |
+| **Nghịch đảo giả $H^\dagger y$** | `h_pinv` | 0 | Giải đại số Moore–Penrose $V\Sigma^\dagger U^T y$ (Phụ lục D.5 — áp dụng cho 3 tác vụ Khử mờ) |
+| **MMSE 1 bước** | `mmse_1step` | 1 | Khớp đúng mốc nhiễu $t^*$ và gọi UNet 1 lần (Hình 15 — áp dụng cho Khử nhiễu) |
+| **DDRM** | `ddrm` | **20** | Suy luận biến phân trên miền phổ SVD của toán tử $H$ (áp dụng đủ 9 tác vụ) |
+| **RED-SD** | `red_sd` | 100 (SR) / 500 (Khử mờ) | Plug-and-Play hạ dốc đứng trên kênh độ sáng $Y$ (SR & 3 tác vụ Khử mờ) |
+| **SNIPS** | `snips` | **1000** | Lấy mẫu Annealed Langevin trên miền phổ SVD (áp dụng đủ 9 tác vụ) |
+| **DGP** | `dgp` | 300 / 600 | Tối ưu mã ẩn $W^+$ + tinh chỉnh dần $G_{\text{ema}}$ với loss đặc trưng $D$ (7 tác vụ, trừ `deno` & `cs`) |
+
+### 9 tác vụ (`SUITE=9tasks`)
+| Mã tác vụ | Tên tác vụ | Nhiễu $\sigma_y$ mặc định | Phương pháp áp dụng |
+| :--- | :--- | :---: | :--- |
+| `sr_block` | Siêu phân giải trung bình khối $\times 4$ | `0.05` | `baseline`, `ddrm`, `red_sd`, `snips`, `dgp` |
+| `sr_bicubic` | Siêu phân giải kernel Bicubic $\times 4$ | `0.0` | `baseline`, `ddrm`, `red_sd`, `snips`, `dgp` |
+| `deblur_uni` | Khử mờ đều $9 \times 9$ | `0.05` | `baseline`, `h_pinv`, `ddrm`, `red_sd`, `snips`, `dgp` |
+| `deblur_aniso` | Khử mờ Gaussian bất đẳng hướng $9 \times 9$ | `0.0` | `baseline`, `h_pinv`, `ddrm`, `red_sd`, `snips`, `dgp` |
+| `deblur_gauss` | Khử mờ Gaussian đẳng hướng $5 \times 5$ | `0.0` | `baseline`, `h_pinv`, `ddrm`, `red_sd`, `snips`, `dgp` |
+| `inpainting` | Vá ảnh mất ngẫu nhiên 50% pixel | `0.0` | `baseline`, `ddrm`, `snips`, `dgp` |
+| `color` | Tô màu ảnh xám | `0.0` | `baseline`, `ddrm`, `snips`, `dgp` |
+| `deno` | Khử nhiễu Gaussian ($H = I$) | `0.75` | `baseline`, `mmse_1step`, `ddrm`, `snips` |
+| `cs` | Phép đo nén Walsh–Hadamard (giữ 50%) | `0.0` | `baseline` ($H^\dagger y$), `ddrm`, `snips` |
+
+- **Chỉ số đánh giá:** `PSNR (dB)`, `SSIM` (Wang 2004), `KID (×10³)`, `FID`, `NFEs`, `Thời gian TB (s)`, `s/it`, và riêng `inpainting` có thêm `PSNR / MSE vùng mất`.
 
 ---
 
-## 🛠️ Hướng dẫn cài đặt từ đầu (sau khi `git clone`)
+## 4. Cài đặt & Chạy giao diện Web trên máy cá nhân (Local)
 
-### Bước 1: Clone repository
+Yêu cầu: **Python 3.10 – 3.11**, RAM tối thiểu 8 GB (hỗ trợ tự động `cuda` / `mps` / `cpu`).
+
 ```bash
+# 1. Clone repo & tạo môi trường ảo
 git clone https://github.com/Vucore/diffusion_resolution.git
 cd diffusion_resolution
-```
-
-### Bước 2: Tạo và kích hoạt môi trường ảo Python
-
-- **Trên macOS / Linux:**
-```bash
 python3 -m venv .venv
-source .venv/bin/activate
-```
+source .venv/bin/activate        # Windows PowerShell: .\.venv\Scripts\Activate.ps1
 
-- **Trên Windows (PowerShell):**
-```powershell
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-```
-
-### Bước 3: Cài đặt thư viện
-```bash
+# 2. Cài đặt thư viện
 pip install --upgrade pip
 pip install -r requirements.txt
-```
 
-> **Lưu ý cho máy dùng NVIDIA GPU (Windows / Linux):** Nếu lệnh trên cài PyTorch bản CPU, hãy cài thêm PyTorch hỗ trợ CUDA từ [pytorch.org](https://pytorch.org/get-started/locally/) theo đúng phiên bản CUDA của máy trước hoặc sau khi chạy `requirements.txt`.
-
-### Bước 4: Chuẩn bị tệp Checkpoint (`ckpt_708000.pth`)
-
-> ⚠️ **Quan trọng:** File trọng số `ckpt_708000.pth` (~1.26 GB) bị loại khỏi Git thông qua `.gitignore` (vượt giới hạn 100 MB của GitHub). Người clone repo cần tự bổ sung file này trước khi chạy ứng dụng.
-
-- **Tải checkpoint mẫu:** [Tải ckpt_708000.pth (Google Drive)](https://drive.google.com/file/d/1gq9pUu9SShxSr-htUHHx86MBz4fV8Tu1/view?usp=sharing)
-- Sau khi tải về, đặt file vào **thư mục gốc dự án**:
-  ```text
-  diffusion_resolution/ckpt_708000.pth
-  ```
-- **Tuỳ chọn đường dẫn khác:** Nếu bạn lưu `.pth` ở thư mục khác (hoặc tự train mô hình bằng `ddim-custom/`), bạn vẫn có thể mở ứng dụng và đổi đường dẫn trong mục **`📁 Tệp Checkpoint & Config`** trên Sidebar bên trái.
-
----
-
-## 🚀 Chạy ứng dụng Streamlit
-
-Đảm bảo đã kích hoạt `.venv` và đang đứng tại thư mục gốc `diffusion_resolution/`, sau đó chạy:
-
-```bash
+# 3. Đặt file ckpt_708000.pth vào thư mục gốc dự án rồi khởi chạy Web UI
 streamlit run app.py
 ```
 
-Trình duyệt sẽ tự động mở tại địa chỉ mặc định: **http://localhost:8501**
-
-**Mẹo sử dụng giao diện:**
-- Ở Sidebar bên trái, bạn có thể đổi **Thiết bị tính toán** (`mps` / `cuda` / `cpu`) và **Kích thước hiển thị** (`2x`, `4x`, `6x`, `1x`).
-- Nếu gặp lỗi tương thích phép toán trên macOS `mps`, hãy chuyển thiết bị về `cpu` ở Sidebar.
-- Khi thử **DDPM 1000 bước** trên CPU, nên chọn **Số lượng ảnh = `1`** để giảm thời gian chờ.
+Mở trình duyệt tại **http://localhost:8501**:
+- **Tab 1 — Phục hồi ảnh (DDRM):** lưới 9 tác vụ cấu hình trực tiếp, chạy đối sánh nhiều phương pháp trên cùng phép đo $y_0$, bảng ma trận `Phương pháp × Metrics`, thanh trượt Before/After và tải báo cáo `ZIP/CSV/PNG`.
+- **Tab 2 — Sinh ảnh (DDIM & DDPM):** so sánh song song DDIM (~20 bước) vs DDPM (1.000 bước) trên cùng Seed với thanh trượt xem từng bước.
+- **Tab 3 — Hướng dẫn & Công thức:** tóm tắt phương pháp và công thức các chỉ số đánh giá.
 
 ---
 
-## 🧪 Các script & CLI mở rộng (tùy chọn)
+## 5. Chạy quy mô lớn & Triển khai trên Modal Cloud GPU (NVIDIA L4)
 
-### 1. Tạo lại bộ ảnh hư tổn `Test_Degraded/`
-Nếu muốn tái tạo 90 ảnh hư tổn mẫu từ `Test/` (10 ảnh × 9 loại suy thoái):
+### Bước 1: Cài Modal & nạp tài nguyên (chỉ làm 1 lần)
 ```bash
-python generate_degraded_dataset.py
+pip install modal
+.venv/bin/modal setup
+
+# Tạo Volume bền vững và tải checkpoint + 3.000 ảnh FFHQ Test/ lên cloud
+.venv/bin/modal volume create ddrm-face64-vol
+.venv/bin/modal volume put ddrm-face64-vol ckpt_708000.pth /ckpt_708000.pth
+.venv/bin/modal volume put ddrm-face64-vol Test /Test
+
+# Tự động tải StyleGAN2 (.pkl), 1.000 ảnh CelebA-HQ 64x64 và cache Inception-v3 ngay trên cloud
+.venv/bin/modal run modal_app.py::setup_assets --n-celeba 1000
+# (Nếu gặp HTTP 429 từ Hugging Face, thêm: --hf-token hf_...)
 ```
 
-### 2. Huấn luyện hoặc sinh ảnh bằng CLI (`ddim-custom/`)
-Xem hướng dẫn chi tiết tại [`ddim-custom/README.md`](ddim-custom/README.md). Ví dụ sinh ảnh nhanh bằng DDIM 20 bước:
+### Bước 2: (Tùy chọn) Triển khai Web UI chạy trên GPU Modal
 ```bash
-cd ddim-custom
-python main.py --config custom.yml --doc cmp_ddim --sample \
-  --sample_type generalized --eta 0.0 --timesteps 20 --total_samples 1 \
-  --ckpt ../ckpt_708000.pth -i ddim_compare --seed 1235
+.venv/bin/modal deploy modal_app.py
 ```
 
-### 3. Chạy DDRM bằng CLI (`ddrm/`)
-Xem hướng dẫn chi tiết về tham số dòng lệnh và cấu hình tại [`ddrm/README.md`](ddrm/README.md).
+### Bước 3: Chạy thực nghiệm bằng 3 script tách biệt (tự gộp chung vào 1 bảng)
+Hệ thống đã tối ưu tốc độ không giảm độ chính xác cho cả nhóm **Diffusion** (`BF16` UNet + `channels_last` + SDPA + `torch.compile` + SNIPS branchless + RED-SD 1 kênh) và **DGP** (batch Giai đoạn 1 + 4 luồng CUDA song song + Fused CUDA Adam + toán tử `H` rút gọn).
+
+**Bộ FFHQ — 1.000 ảnh** *(đổi `N_IMAGES=0` nếu muốn chạy trọn bộ 3.000 ảnh)*:
+```bash
+# (1) Tất cả đối sánh chuẩn trừ SNIPS & DGP (Baseline, H†y, MMSE, DDRM, RED-SD · 9 tác vụ):
+DETACH=true N_IMAGES=1000 ./run_all_modal.sh
+
+# (2) Riêng SNIPS 1.000 bước (9 tác vụ):
+DETACH=true N_IMAGES=1000 ./run_snips_modal.sh
+
+# (3) Riêng DGP 300 bước (7 tác vụ hỗ trợ; có thể đổi DGP_STEPS=600):
+DETACH=true N_IMAGES=1000 ./run_dgp_modal.sh
+```
+
+**Bộ CelebA-HQ chéo miền — 1.000 ảnh** *(chỉ chạy nhóm Diffusion, không chạy DGP)*:
+```bash
+DETACH=true DATASET=celeba N_IMAGES=1000 ./run_all_modal.sh
+DETACH=true DATASET=celeba N_IMAGES=1000 ./run_snips_modal.sh
+```
+
+**Các biến tùy chỉnh hay dùng:**
+- `DETACH=false` *(mặc định)*: xem log trực tiếp tại terminal; `DETACH=true`: chạy nền trên cloud (tắt máy vẫn chạy).
+- `N_IMAGES=1000` *(mặc định)* hoặc `N_IMAGES=0` (chạy toàn bộ thư mục).
+- `SUITE=9tasks` *(mặc định)* | `full13` (đủ sạch + nhiễu) | `dgp7` | `dgp11`.
+- `MAX_PARALLEL=2` (hạ số GPU song song nếu tài khoản Modal báo `Limit hit`).
+- `TASK=sr_block SIGMA_Y=0.05 ./run_snips_modal.sh` (chạy lẻ 1 tác vụ cụ thể cho SNIPS hoặc DGP).
+
+### Bước 4: Gộp bảng & tải kết quả về máy
+> ⚠️ **Lưu ý bảo mật:** Luôn chỉ kéo thư mục `/results`, **không** kéo `/models` (chứa file `.pkl`).
+
+```bash
+# Kiểm tra / dừng app trên Modal khi cần
+.venv/bin/modal app list
+.venv/bin/modal app stop <app-id>
+
+# Gộp chắc chắn toàn bộ các lượt chạy & kéo báo cáo về ./modal_results
+.venv/bin/modal run modal_app.py::merge_results
+.venv/bin/modal volume get ddrm-face64-vol /results ./modal_results
+```
+
+Hai file tổng hợp nằm tại:
+- `./modal_results/results/COMBINED_BY_TASK_SUMMARY.csv` — **bảng đối sánh hợp nhất duy nhất** (tự ghép chung lượt chuẩn + SNIPS + DGP theo từng `(Bộ dữ liệu, Tác vụ, Nhiễu σ_y, Số ảnh)`).
+- `./modal_results/results/ALL_TASKS_SUMMARY.csv` — lịch sử đầy đủ mọi lượt chạy.
 
 ---
 
-## 🔧 Xử lý sự cố thường gặp
+## 6. Cấu trúc thư mục
 
-| Vấn đề | Nguyên nhân & Cách khắc phục |
-| :--- | :--- |
-| **`❌ Không tìm thấy file model checkpoint`** | Chưa đặt `ckpt_708000.pth` ở thư mục gốc dự án hoặc sai đường dẫn. Hãy tải checkpoint vào đúng đường dẫn hoặc sửa đường dẫn trong **`📁 Tệp Checkpoint & Config`** trên Sidebar. |
-| **Lỗi tương thích trên Mac (`mps`)** | Một số phép toán tensor chưa ổn định trên `mps`. Đổi **Thiết bị tính toán** sang `cpu` ở Sidebar bên trái. |
-| **DDPM 1000 bước chạy chậm** | DDPM nguyên bản lặp 1000 bước UNet liên tiếp. Hãy bật `cuda`/`mps` nếu có GPU và chọn `Số lượng ảnh = 1` khi chạy 1000 bước. |
+```text
+diffusion_resolution/
+├── app.py                        # Điểm khởi chạy Web UI Streamlit
+├── modal_app.py                  # Triển khai Modal GPU (setup_assets, web_ui, run_batch, run_suite, merge_results)
+├── run_all_modal.sh              # Chạy 9 tác vụ × các đối sánh chuẩn (trừ SNIPS & DGP)
+├── run_snips_modal.sh            # Chạy riêng SNIPS (9 tác vụ, đã tối ưu)
+├── run_dgp_modal.sh              # Chạy riêng DGP StyleGAN2 (7 tác vụ, đã tối ưu)
+├── requirements.txt              # Danh sách thư viện Python
+├── generate_degraded_dataset.py  # Script tạo 90 ảnh hư tổn mẫu Test_Degraded/
+├── ckpt_708000.pth               # Checkpoint UNet 64x64 (tự tải, nằm trong .gitignore)
+├── ddrm/
+│   ├── streamlit_app.py          # Giao diện chính 3 Tab (DDRM / DDIM-DDPM / Hướng dẫn)
+│   ├── ddrm_tab.py               # Tab 1: lưới 9 tác vụ, cấu hình đối sánh & báo cáo
+│   ├── experiment_spec.py        # Danh mục 9 tác vụ, 7 phương pháp, bảng tham chiếu paper
+│   ├── experiment_methods.py     # Cài đặt tối ưu cho DDRM, RED-SD, SNIPS, DGP, MMSE, H†y, Baseline
+│   ├── h_visualizer.py           # Tạo bảng tổng hợp CSV, ảnh lưới PNG, gói ZIP & trực quan toán tử H
+│   ├── configs/custom.yml        # Cấu hình UNet 64x64
+│   ├── functions/                # Toán tử SVD (svd_replacement.py) & bộ lấy mẫu (denoising.py)
+│   └── models/diffusion.py       # Kiến trúc UNet (F.silu + SDPA)
+├── ddim-custom/                  # Mã nguồn huấn luyện & lấy mẫu DDIM/DDPM CLI
+├── Test/                         # 3.000 ảnh kiểm thử FFHQ 64x64
+├── Test_Degraded/                # 90 ảnh hư tổn mẫu
+└── paper/                        # Các bài báo gốc tham khảo
+```
 
 ---
 
-## 📚 Tài liệu tham khảo
+## 7. Tài liệu tham khảo
 
-Các bài báo gốc được lưu tham khảo trong thư mục `paper/`:
-- **DDPM**: Ho et al. (2020), *Denoising Diffusion Probabilistic Models*
-- **DDIM**: Song et al. (2021), *Denoising Diffusion Implicit Models*
-- **DDRM**: Kawar et al. (2022), *Denoising Diffusion Restoration Models*
+- **DDPM:** Ho et al. (2020), *Denoising Diffusion Probabilistic Models*
+- **DDIM:** Song et al. (2021), *Denoising Diffusion Implicit Models*
+- **DDRM:** Kawar et al. (2022), *Denoising Diffusion Restoration Models*
+- **SNIPS:** Kawar et al. (2021), *SNIPS: Solving Noisy Inverse Problems Stochastically*
+- **RED:** Romano et al. (2017), *The Little Engine that Could: Regularization by Denoising*
+- **DGP:** Pan et al. (2020), *Exploiting Deep Generative Prior for Versatile Image Restoration and Manipulation*
