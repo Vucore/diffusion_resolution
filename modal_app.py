@@ -82,6 +82,7 @@ image = (
     .env(
         {
             "STYLEGAN2_REPO_DIR": "/opt/diffusion-gan/diffusion-stylegan2",
+            "TORCH_CUDA_ARCH_LIST": "8.9;8.6;7.5",
             "TORCH_HOME": "/vol/cache/torch",
             "HF_HOME": "/vol/cache/hf",
             "DDRM_CKPT_PATH": "/vol/ckpt_708000.pth",
@@ -227,7 +228,7 @@ def setup_assets(n_celeba: int = 1000, hf_token: str = "", force_redownload: boo
     bundle = load_stylegan2_bundle(gan_dst, torch.device("cuda" if torch.cuda.is_available() else "cpu"))
     print(
         f"    Verified GAN bundle: res={bundle.img_resolution}x{bundle.img_resolution}, "
-        f"z_dim={bundle.z_dim}, has_D={bundle.D is not None}, d_extra_arg={bundle.d_extra_arg}"
+        f"z_dim={bundle.z_dim}, has_D={bundle.D is not None}, d_call_spec={bundle.d_call_spec}"
     )
 
     print("3/3) Caching official torch-fidelity Inception-v3 weights in /vol/cache/torch...")
@@ -300,7 +301,7 @@ def run_batch(
     factor: int = 4,
     ddrm_steps: int = 20,
     ddrm_eta: float = 0.85,
-    ddrm_etaB: float = 1.0,
+    ddrm_eta_b: float = 1.0,
     red_steps: int = 0,
     red_lambda: float = 500.0,
     snips_steps: int = 1000,
@@ -508,7 +509,7 @@ def run_batch(
                 elif mid == "ddrm":
                     mres_list = run_ddrm_batch(
                         chunk_meas, diff_model, config, device,
-                        timesteps=int(ddrm_steps), eta=float(ddrm_eta), etaB=float(ddrm_etaB), seed=job_seed,
+                        timesteps=int(ddrm_steps), eta=float(ddrm_eta), etaB=float(ddrm_eta_b), seed=job_seed,
                     )
                     used_ckpt = "ckpt_708000.pth"
                 elif mid == "red_sd":
@@ -766,9 +767,12 @@ def run_suite(
             handles.append((t_id, sig, h))
 
         for t_id, sig, h in handles:
-            out_dir = h.get()
-            completed.append(out_dir)
-            print(f"  ✓ Finished {t_id} (sigma_y={sig}) -> {out_dir}")
+            try:
+                out_dir = h.get()
+                completed.append(out_dir)
+                print(f"  ✓ Finished {t_id} (sigma_y={sig}) -> {out_dir}")
+            except Exception as exc:
+                print(f"  ✗ Failed {t_id} (sigma_y={sig}): {exc}")
 
     print("\nAll GPU tasks completed! Merging into /vol/results/ALL_TASKS_SUMMARY.csv...")
     merge_results.remote()

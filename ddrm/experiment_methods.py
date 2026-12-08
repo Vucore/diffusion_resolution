@@ -453,6 +453,7 @@ class StyleGAN2Bundle:
     ckpt_path: str
     orig_g_state: Dict[str, torch.Tensor]
     d_extra_arg: Optional[str] = None  # e.g. "t" if timestep-conditioned discriminator
+    d_call_spec: Optional[Dict[str, Any]] = None  # auto-probed verified (c, t) calling spec for D
     is_stylegan2: bool = True
 
 
@@ -554,6 +555,7 @@ def load_stylegan2_bundle(ckpt_path: str, device: torch.device) -> StyleGAN2Bund
     img_res = int(getattr(G_ema, "img_resolution", 64))
 
     d_extra_arg: Optional[str] = None
+    d_call_spec: Optional[Dict[str, Any]] = None
     if D is not None:
         try:
             params = list(inspect.signature(D.forward).parameters.keys())
@@ -563,6 +565,14 @@ def load_stylegan2_bundle(ckpt_path: str, device: torch.device) -> StyleGAN2Bund
                     break
         except Exception:
             d_extra_arg = None
+        d_call_spec = _probe_discriminator_call_spec(
+            D=D,
+            img_res=img_res,
+            c_dim=c_dim,
+            d_extra_arg=d_extra_arg,
+            device=device,
+            force_fp32=(device.type != "cuda"),
+        )
 
     orig_g_state = {k: v.detach().clone() for k, v in G_ema.state_dict().items()}
     return StyleGAN2Bundle(
@@ -574,8 +584,99 @@ def load_stylegan2_bundle(ckpt_path: str, device: torch.device) -> StyleGAN2Bund
         ckpt_path=ckpt_path,
         orig_g_state=orig_g_state,
         d_extra_arg=d_extra_arg,
+        d_call_spec=d_call_spec,
         is_stylegan2=is_sg2,
     )
+
+
+def _infer_d_t_candidate_widths(D: nn.Module) -> List[int]:
+    """Collects plausible 2D feature widths for Discriminator timestep input `t` across all submodules of D."""
+    widths: List[int] = []
+    # Check D and all its submodules (catches D.mapping, D.t_mapping, D.mapping_t, D.b4.*, etc.)
+    for obj in D.modules():
+        for attr in ("t_dim", "c_dim", "num_t", "t_channels"):
+            val = getattr(obj, attr, None)
+            if isinstance(val, int) and 0 < val <= 4096 and val not in widths:
+                widths.append(val)
+        embed = getattr(obj, "embed", None)
+        if embed is not None:
+            inf = getattr(embed, "in_features", None)
+            if isinstance(inf, int) and 0 < inf <= 4096 and inf not in widths:
+                widths.append(inf)
+    for fallback in (1, 1000, 128, 256, 512):
+        if fallback not in widths:
+            widths.append(fallback)
+    return widths
+
+
+def _probe_discriminator_call_spec(
+    D: nn.Module,
+    img_res: int,
+    c_dim: int,
+    d_extra_arg: Optional[str],
+    device: torch.device,
+    force_fp32: bool,
+) -> Optional[Dict[str, Any]]:
+    """
+    Runs a fast 1-image dummy forward probe on Discriminator D at load time to discover and verify
+    the exact (c, t) tensor shapes (e.g. 2D (B, t_dim) one-hot/scalar for Diffusion-StyleGAN2 vs 1D (B,) vs None).
+    """
+    dummy = torch.zeros(1, 3, img_res, img_res, device=device, dtype=torch.float32)
+    c_modes = ["zeros", "none"] if c_dim > 0 else ["none", "zeros"]
+    candidates: List[Dict[str, Any]] = []
+
+    if d_extra_arg is not None:
+        widths = _infer_d_t_candidate_widths(D)
+        for c_mode in c_modes:
+            for w in widths:
+                candidates.append({
+                    "c_mode": c_mode,
+                    "t_arg": d_extra_arg,
+                    "t_ndim": 2,
+                    "t_width": w,
+                    "t_onehot": (w > 1),
+                    "pass_fp32": force_fp32,
+                })
+            candidates.append({
+                "c_mode": c_mode,
+                "t_arg": d_extra_arg,
+                "t_ndim": 1,
+                "t_width": 0,
+                "t_onehot": False,
+                "pass_fp32": force_fp32,
+            })
+            candidates.append({
+                "c_mode": c_mode,
+                "t_arg": None,
+                "t_ndim": 0,
+                "t_width": 0,
+                "t_onehot": False,
+                "pass_fp32": force_fp32,
+            })
+    else:
+        for c_mode in c_modes:
+            candidates.append({
+                "c_mode": c_mode,
+                "t_arg": None,
+                "t_ndim": 0,
+                "t_width": 0,
+                "t_onehot": False,
+                "pass_fp32": force_fp32,
+            })
+
+    with torch.no_grad():
+        for spec in candidates:
+            for pass_fp32 in ([True, False] if force_fp32 else [False]):
+                test_spec = dict(spec)
+                test_spec["pass_fp32"] = pass_fp32
+                try:
+                    feats = _extract_d_features(D, dummy, c_dim, d_extra_arg, force_fp32, d_call_spec=test_spec)
+                    if feats:
+                        test_spec["n_feats"] = len(feats)
+                        return test_spec
+                except Exception:
+                    continue
+    return None
 
 
 def _y_vec_to_img_m11(y_vec: torch.Tensor, meas: SharedMeasurement, config: Any) -> torch.Tensor:
@@ -602,6 +703,7 @@ def _extract_d_features(
     c_dim: int,
     d_extra_arg: Optional[str],
     force_fp32: bool,
+    d_call_spec: Optional[Dict[str, Any]] = None,
 ) -> List[torch.Tensor]:
     """Extracts multi-scale intermediate feature maps from Discriminator D via lightweight forward hooks."""
     feats: List[torch.Tensor] = []
@@ -629,18 +731,36 @@ def _extract_d_features(
             handles = handles[:5]
 
     b_sz = img_m11.shape[0]
-    c_in = torch.zeros(b_sz, c_dim, device=img_m11.device, dtype=img_m11.dtype) if c_dim > 0 else None
+    spec = d_call_spec or {
+        "c_mode": "zeros" if c_dim > 0 else "none",
+        "t_arg": d_extra_arg,
+        "t_ndim": 2 if d_extra_arg else 0,
+        "t_width": 1,
+        "t_onehot": False,
+        "pass_fp32": force_fp32,
+    }
+
+    c_in = (
+        torch.zeros(b_sz, max(0, int(c_dim)), device=img_m11.device, dtype=img_m11.dtype)
+        if spec.get("c_mode") == "zeros"
+        else None
+    )
     kwargs: Dict[str, Any] = {}
-    if d_extra_arg is not None:
-        kwargs[d_extra_arg] = torch.zeros(b_sz, device=img_m11.device, dtype=img_m11.dtype)
+    t_arg = spec.get("t_arg")
+    if t_arg is not None:
+        if int(spec.get("t_ndim", 2)) == 2:
+            t_w = max(1, int(spec.get("t_width", 1)))
+            t_tensor = torch.zeros(b_sz, t_w, device=img_m11.device, dtype=img_m11.dtype)
+            if spec.get("t_onehot") and t_w > 1:
+                t_tensor[:, 0] = 1.0  # t = 0 clean image timestep in one-hot encoding
+            kwargs[t_arg] = t_tensor
+        else:
+            kwargs[t_arg] = torch.zeros(b_sz, device=img_m11.device, dtype=img_m11.dtype)
 
     try:
-        try:
-            if force_fp32:
-                D(img_m11, c_in, force_fp32=True, **kwargs)
-            else:
-                D(img_m11, c_in, **kwargs)
-        except TypeError:
+        if spec.get("pass_fp32"):
+            D(img_m11, c_in, force_fp32=True, **kwargs)
+        else:
             try:
                 D(img_m11, c_in, **kwargs)
             except TypeError:
@@ -698,7 +818,7 @@ def run_dgp_stylegan2(
     sz = int(config.data.image_size)
     force_fp32 = device.type != "cuda"
     y_target = meas.y_0.detach().clone().to(device)
-    use_d_loss = (D is not None) and (float(d_loss_weight) > 0.0)
+    use_d_loss = (D is not None) and (bundle.d_call_spec is not None) and (float(d_loss_weight) > 0.0)
 
     # Restore clean pretrained Generator weights before optimizing this image
     G.load_state_dict(bundle.orig_g_state, strict=True)
@@ -730,7 +850,12 @@ def run_dgp_stylegan2(
                 )
             else:
                 deg_obs_d = deg_obs
-            d_feats_obs = [f.detach() for f in _extract_d_features(D, deg_obs_d, bundle.c_dim, bundle.d_extra_arg, force_fp32)]
+            d_feats_obs = [
+                f.detach()
+                for f in _extract_d_features(
+                    D, deg_obs_d, bundle.c_dim, bundle.d_extra_arg, force_fp32, d_call_spec=bundle.d_call_spec
+                )
+            ]
 
     # Step 0: Fast batched random restart initialization
     n_init = max(1, int(n_restarts))
@@ -816,7 +941,9 @@ def run_dgp_stylegan2(
                             )
                         else:
                             deg_gen_d = deg_gen
-                        d_feats_gen = _extract_d_features(D, deg_gen_d, bundle.c_dim, bundle.d_extra_arg, force_fp32)
+                        d_feats_gen = _extract_d_features(
+                            D, deg_gen_d, bundle.c_dim, bundle.d_extra_arg, force_fp32, d_call_spec=bundle.d_call_spec
+                        )
                         if len(d_feats_gen) == len(d_feats_obs) and d_feats_gen:
                             loss_d = sum(F.l1_loss(fg, fo) for fg, fo in zip(d_feats_gen, d_feats_obs)) / float(len(d_feats_gen))
                             loss = loss + lam_d * loss_d
