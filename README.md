@@ -12,7 +12,7 @@
 | STT | Họ và tên | MSSV | GitHub |
 | :---: | :--- | :---: | :--- |
 | 1 | Nguyễn Hữu Minh Vũ | `102220049` | [@Vucore](https://github.com/Vucore) |
-| 2 | Hồ Nguyễn Thế Vinh | `102220046` | — |
+| 2 | Hồ Nguyễn Thế Vinh | `102220046` | [@hovinh0412](https://github.com/hovinh0412) |
 
 ---
 

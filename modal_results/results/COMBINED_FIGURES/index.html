@@ -1,0 +1,865 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>AI Diffusion Studio — Bộ Ảnh Đối Sánh Hợp Nhất (9 tác vụ)</title>
+  <style>
+    :root { --bg:#f8fafc; --card:#ffffff; --ink:#0f172a; --muted:#475569; --line:#e2e8f0; --accent:#2563eb; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--ink); }
+    header { background:#0f172a; color:#fff; padding:20px 28px; position:sticky; top:0; z-index:10; box-shadow:0 2px 10px rgba(0,0,0,.12); }
+    header h1 { margin:0 0 6px; font-size:20px; }
+    header p { margin:0; color:#cbd5e1; font-size:13px; }
+    .toolbar { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; align-items:center; }
+    .flt, .flt-n { border:1px solid #334155; background:#1e293b; color:#e2e8f0; padding:5px 11px; border-radius:999px; cursor:pointer; font-size:12px; }
+    .flt.active, .flt-n.active { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; }
+    main { max-width:1680px; margin:20px auto; padding:0 20px 48px; display:flex; flex-direction:column; gap:22px; }
+    .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:18px 20px; box-shadow:0 1px 3px rgba(15,23,42,.05); }
+    .card-head { display:flex; justify-content:space-between; align-items:flex-start; gap:12px; flex-wrap:wrap; }
+    .card-head h2 { margin:0; font-size:18px; }
+    .card-head code { font-size:12px; background:#f1f5f9; padding:2px 6px; border-radius:6px; color:#334155; }
+    .meta { color:var(--muted); font-size:13px; margin-top:4px; }
+    .dl-btn { text-decoration:none; background:#eff6ff; color:var(--accent); border:1px solid #bfdbfe; padding:6px 12px; border-radius:8px; font-size:13px; font-weight:600; }
+    .dl-btn:hover { background:#dbeafe; }
+    .pills { display:flex; flex-wrap:wrap; gap:6px; margin:10px 0 12px; }
+    .pill { font-size:11.5px; background:#f1f5f9; color:#334155; padding:3px 9px; border-radius:999px; border:1px solid var(--line); }
+    .tbl-wrap { overflow-x:auto; margin-bottom:14px; }
+    .metrics-tbl { width:100%; border-collapse:collapse; font-size:12.5px; }
+    .metrics-tbl th, .metrics-tbl td { text-align:right; padding:6px 10px; border-bottom:1px solid var(--line); white-space:nowrap; }
+    .metrics-tbl th:first-child, .metrics-tbl td:first-child { text-align:left; font-weight:600; }
+    .metrics-tbl thead th { background:#f8fafc; color:#334155; font-weight:600; }
+    .fig-img { width:100%; height:auto; border-radius:8px; border:1px solid var(--line); display:block; image-rendering:pixelated; }
+    .hidden { display:none; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>🖼️ AI Diffusion Studio — Bộ Ảnh Đối Sánh Hợp Nhất (9 nhóm tác vụ)</h1>
+    <p>Tự động ghép chung mọi lượt chạy (Chuẩn + SNIPS + DGP) lên cùng 1 hàng · Bấm vào ảnh để phóng to toàn màn hình · Bảng CSV gốc: <code>../COMBINED_BY_TASK_SUMMARY.csv</code></p>
+    <div class="toolbar"><button class="flt active" data-fds="ALL">Tất cả bộ dữ liệu</button><button class="flt" data-fds="FFHQ Test/">FFHQ Test/</button> <span style="color:#64748b">|</span> <button class="flt-n active" data-fn="ALL">Mọi N</button><button class="flt-n" data-fn="1000">N = 1,000</button></div>
+  </header>
+  <main>
+    <section class="card" data-ds="FFHQ Test/" data-n="1000">  <div class="card-head">    <div>      <h2>Siêu phân giải bằng trung bình khối <code>sr_block</code></h2>      <div class="meta">FFHQ Test/ · σ<sub>y</sub> = 0.05 · N = 1,000 ảnh · 6 phương pháp</div>    </div>    <a class="dl-btn" href="ffhq_sr_block_sig0.05_1000imgs.png" download>⬇ Tải PNG gốc</a>  </div>  <div class="pills"><span class="pill">Bicubic phóng ảnh (Baseline)</span><span class="pill">DDRM (20b)</span><span class="pill">DDRM (50b)</span><span class="pill">DDRM (100b)</span><span class="pill">RED-SD (100v)</span><span class="pill">SNIPS (1000m)</span></div>  <div class="tbl-wrap"><table class="dataframe metrics-tbl">
+  <thead>
+    <tr style="text-align: right;">
+      <th>Phương pháp</th>
+      <th>PSNR TB (dB)</th>
+      <th>PSNR ±</th>
+      <th>SSIM TB</th>
+      <th>SSIM ±</th>
+      <th>KID (×10³)</th>
+      <th>FID</th>
+      <th>NFEs</th>
+      <th>Thời gian TB (s)</th>
+      <th>PSNR vùng mất (dB)</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>Bicubic phóng ảnh (Baseline)</td>
+      <td>22.17</td>
+      <td>1.18</td>
+      <td>0.6350</td>
+      <td>0.0362</td>
+      <td>287.39</td>
+      <td>279.78</td>
+      <td>0</td>
+      <td>0.000</td>
+      <td>—</td>
+    </tr>
+    <tr>
+      <td>DDRM (20b)</td>
+      <td>22.90</td>
+      <td>1.58</td>
+      <td>0.7303</td>
+      <td>0.0581</td>
+      <td>18.47</td>
+      <td>40.77</td>
+      <td>20</td>
+      <td>0.190</td>
+      <td>—</td>
+    </tr>
+    <tr>
+      <td>DDRM (50b)</td>
+      <td>22.96</td>
+      <td>1.63</td>
+      <td>0.7366</td>
+      <td>0.0575</td>
+      <td>17.71</td>
+      <td>40.20</td>
+      <td>50</td>
+      <td>0.205</td>
+      <td>—</td>
+    </tr>
+    <tr>
+      <td>RED-SD (100v)</td>
+      <td>21.70</td>
+      <td>0.99</td>
+      <td>0.6135</td>
+      <td>0.0396</td>
+      <td>289.80</td>
+      <td>280.52</td>
+      <td>100</td>
+      <td>0.229</td>
+      <td>—</td>
+    </tr>
+    <tr>
+      <td>DDRM (100b)</td>
+      <td>22.83</td>
+      <td>1.67</td>
+      <td>0.7347</td>
+      <td>0.0569</td>
+      <td>18.14</td>
+      <td>40.82</td>
+      <td>100</td>
+      <td>0.407</td>
+      <td>—</td>
+    </tr>
+    <tr>
+      <td>SNIPS (1000m)</td>
+      <td>20.40</td>
+      <td>1.97</td>
+      <td>0.6463</td>
+      <td>0.0713</td>
+      <td>18.02</td>
+      <td>45.20</td>
+      <td>1000</td>
+      <td>1.606</td>
+      <td>—</td>
+    </tr>
+  </tbody>
+</table></div>  <a href="ffhq_sr_block_sig0.05_1000imgs.png" target="_blank" title="Bấm để mở ảnh toàn màn hình">    <img class="fig-img" src="ffhq_sr_block_sig0.05_1000imgs.png" loading="lazy" alt="ffhq_sr_block_sig0.05_1000imgs.png" />  </a></section><section class="card" data-ds="FFHQ Test/" data-n="1000">  <div class="card-head">    <div>      <h2>Siêu phân giải bằng kernel bicubic <code>sr_bicubic</code></h2>      <div class="meta">FFHQ Test/ · σ<sub>y</sub> = 0 · N = 1,000 ảnh · 6 phương pháp</div>    </div>    <a class="dl-btn" href="ffhq_sr_bicubic_sig0_1000imgs.png" download>⬇ Tải PNG gốc</a>  </div>  <div class="pills"><span class="pill">Bicubic phóng ảnh (Baseline)</span><span class="pill">DDRM (20b)</span><span class="pill">DDRM (50b)</span><span class="pill">DDRM (100b)</span><span class="pill">RED-SD (100v)</span><span class="pill">SNIPS (1000m)</span></div>  <div class="tbl-wrap"><table class="dataframe metrics-tbl">
+  <thead>
+    <tr style="text-align: right;">
+      <th>Phương pháp</th>
+      <th>PSNR TB (dB)</th>
+      <th>PSNR ±</th>
+      <th>SSIM TB</th>
+      <th>SSIM ±</th>
+      <th>KID (×10³)</th>
+      <th>FID</th>
+      <th>NFEs</th>
+      <th>Thời gian TB (s)</th>
+      <th>PSNR vùng mất (dB)</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>Bicubic phóng ảnh (Baseline)</td>
+      <td>23.83</td>
+      <td>1.70</td>
+      <td>0.7301</td>
+      <td>0.0451</td>
+      <td>115.02</td>
+      <td>132.43</td>
+      <td>0</td>
+      <td>0.000</td>
+      <td>—</td>
+    </tr>
+    <tr>
+      <td>DDRM (20b)</td>
+      <td>25.21</td>
+      <td>2.01</td>
+      <td>0.8125</td>
+      <td>0.0507</td>
+      <td>9.48</td>
+      <td>30.98</td>
+      <td>20</td>
+      <td>0.190</td>
+      <td>—</td>
+    </tr>
+    <tr>
+      <td>DDRM (50b)</td>
+      <td>25.29</td>
+      <td>2.09</td>
+      <td>0.8175</td>
+      <td>0.0506</td>
+      <td>7.99</td>
+      <td>29.24</td>
+      <td>50</td>
+      <td>0.208</td>
+      <td>—</td>
+    </tr>
+    <tr>
+      <td>RED-SD (100v)</td>
+      <td>24.50</td>
+      <td>1.72</td>
+      <td>0.7643</td>
+      <td>0.0411</td>
+      <td>99.70</td>
+      <td>112.68</td>
+      <td>100</td>
+      <td>0.230</td>
+      <td>—</td>
+    </tr>
+    <tr>
+      <td>DDRM (100b)</td>
+      <td>25.30</td>
+      <td>2.13</td>
+      <td>0.8204</td>
+      <td>0.0504</td>
+      <td>7.35</td>
+      <td>28.84</td>
+      <td>100</td>
+      <td>0.407</td>
+      <td>—</td>
+    </tr>
+    <tr>
+      <td>SNIPS (1000m)</td>
+      <td>23.71</td>
+      <td>2.67</td>
+      <td>0.7839</td>
+      <td>0.0618</td>
+      <td>4.29</td>
+      <td>29.18</td>
+      <td>1000</td>
+      <td>1.607</td>
+      <td>—</td>
+    </tr>
+  </tbody>
+</table></div>  <a href="ffhq_sr_bicubic_sig0_1000imgs.png" target="_blank" title="Bấm để mở ảnh toàn màn hình">    <img class="fig-img" src="ffhq_sr_bicubic_sig0_1000imgs.png" loading="lazy" alt="ffhq_sr_bicubic_sig0_1000imgs.png" />  </a></section><section class="card" data-ds="FFHQ Test/" data-n="1000">  <div class="card-head">    <div>      <h2>Khử mờ đều <code>deblur_uni</code></h2>      <div class="meta">FFHQ Test/ · σ<sub>y</sub> = 0.05 · N = 1,000 ảnh · 7 phương pháp</div>    </div>    <a class="dl-btn" href="ffhq_deblur_uni_sig0.05_1000imgs.png" download>⬇ Tải PNG gốc</a>  </div>  <div class="pills"><span class="pill">Ảnh mờ đầu vào (Baseline)</span><span class="pill">Nghịch đảo giả H†y</span><span class="pill">DDRM (20b)</span><span class="pill">DDRM (50b)</span><span class="pill">DDRM (100b)</span><span class="pill">RED-SD (500v)</span><span class="pill">SNIPS (1000m)</span></div>  <div class="tbl-wrap"><table class="dataframe metrics-tbl">
+  <thead>
+    <tr style="text-align: right;">
+      <th>Phương pháp</th>
+      <th>PSNR TB (dB)</th>
+      <th>PSNR ±</th>
+      <th>SSIM TB</th>
+      <th>SSIM ±</th>
+      <th>KID (×10³)</th>
+      <th>FID</th>
+      <th>NFEs</th>
+      <th>Thời gian TB (s)</th>
+      <th>PSNR vùng mất (dB)</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>Ảnh mờ đầu vào (Baseline)</td>
+      <td>18.78</td>
+      <td>1.12</td>
+      <td>0.3703</td>
+      <td>0.0373</td>
+      <td>283.49</td>
+      <td>282.67</td>
+      <td>0</td>
+      <td>0.000</td>
+      <td>—</td>
+    </tr>
+    <tr>
+      <td>Nghịch đảo giả H†y</td>
+      <td>5.19</td>
+      <td>0.30</td>
+      <td>0.0076</td>
+      <td>0.0024</td>
+      <td>623.85</td>
+      <td>470.26</td>
+      <td>0</td>
+      <td>0.001</td>
+      <td>—</td>
+    </tr>
+    <tr>
+      <td>DDRM (20b)</td>
+      <td>24.37</td>
+      <td>1.68</td>
+      <td>0.7876</td>
+      <td>0.0503</td>
+      <td>21.42</td>
+      <td>43.07</td>
+      <td>20</td>
+      <td>0.193</td>
+      <td>—</td>
+    </tr>
+    <tr>
+      <td>DDRM (50b)</td>
+      <td>23.79</td>
+      <td>1.79</td>
+      <td>0.7753</td>
+      <td>0.0524</td>
+      <td>19.26</td>
+      <td>40.77</td>
+      <td>50</td>
+      <td>0.212</td>
+      <td>—</td>
+    </tr>
+    <tr>
+      <td>DDRM (100b)</td>
+      <td>22.82</td>
+      <td>2.01</td>
+      <td>0.7497</td>
+      <td>0.0597</td>
+      <td>19.83</td>
+      <td>42.29</td>
+      <td>100</td>
+      <td>0.413</td>
+      <td>—</td>
+    </tr>
+    <tr>
+      <td>RED-SD (500v)</td>
+      <td>14.11</td>
+      <td>0.70</td>
+      <td>0.2402</td>
+      <td>0.0599</td>
+      <td>395.82</td>
+      <td>361.34</td>
+      <td>500</td>
+      <td>0.827</td>
+      <td>—</td>
+    </tr>
+    <tr>
+      <td>SNIPS (1000m)</td>
+      <td>21.70</td>
+      <td>2.13</td>
+      <td>0.6982</td>
+      <td>0.0669</td>
+      <td>13.93</td>
+      <td>40.33</td>
+      <td>1000</td>
+      <td>1.645</td>
+      <td>—</td>
+    </tr>
+  </tbody>
+</table></div>  <a href="ffhq_deblur_uni_sig0.05_1000imgs.png" target="_blank" title="Bấm để mở ảnh toàn màn hình">    <img class="fig-img" src="ffhq_deblur_uni_sig0.05_1000imgs.png" loading="lazy" alt="ffhq_deblur_uni_sig0.05_1000imgs.png" />  </a></section><section class="card" data-ds="FFHQ Test/" data-n="1000">  <div class="card-head">    <div>      <h2>Khử mờ Gaussian bất đẳng hướng <code>deblur_aniso</code></h2>      <div class="meta">FFHQ Test/ · σ<sub>y</sub> = 0 · N = 1,000 ảnh · 7 phương pháp</div>    </div>    <a class="dl-btn" href="ffhq_deblur_aniso_sig0_1000imgs.png" download>⬇ Tải PNG gốc</a>  </div>  <div class="pills"><span class="pill">Ảnh mờ đầu vào (Baseline)</span><span class="pill">Nghịch đảo giả H†y</span><span class="pill">DDRM (20b)</span><span class="pill">DDRM (50b)</span><span class="pill">DDRM (100b)</span><span class="pill">RED-SD (500v)</span><span class="pill">SNIPS (1000m)</span></div>  <div class="tbl-wrap"><table class="dataframe metrics-tbl">
+  <thead>
+    <tr style="text-align: right;">
+      <th>Phương pháp</th>
+      <th>PSNR TB (dB)</th>
+      <th>PSNR ±</th>
+      <th>SSIM TB</th>
+      <th>SSIM ±</th>
+      <th>KID (×10³)</th>
+      <th>FID</th>
+      <th>NFEs</th>
+      <th>Thời gian TB (s)</th>
+      <th>PSNR vùng mất (dB)</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>Ảnh mờ đầu vào (Baseline)</td>
+      <td>21.50</td>
+      <td>1.49</td>
+      <td>0.6720</td>
+      <td>0.0527</td>
+      <td>128.75</td>
+      <td>130.25</td>
+      <td>0</td>
+      <td>0.000</td>
+      <td>—</td>
+    </tr>
+    <tr>
+      <td>Nghịch đảo giả H†y</td>
+      <td>32.70</td>
+      <td>1.69</td>
+      <td>0.9389</td>
+      <td>0.0216</td>
+      <td>23.22</td>
+      <td>38.37</td>
+      <td>0</td>
+      <td>0.001</td>
+      <td>—</td>
+    </tr>
+    <tr>
+      <td>DDRM (20b)</td>
+      <td>38.83</td>
+      <td>1.97</td>
+      <td>0.9844</td>
+      <td>0.0048</td>
+      <td>3.13</td>
+      <td>11.42</td>
+      <td>20</td>
+      <td>0.192</td>
+      <td>—</td>
+    </tr>
+    <tr>
+      <td>DDRM (50b)</td>
+      <td>40.08</td>
+      <td>1.98</td>
+      <td>0.9882</td>
+      <td>0.0038</td>
+      <td>0.88</td>
+      <td>7.51</td>
+      <td>50</td>
+      <td>0.210</td>
+      <td>—</td>
+    </tr>
+    <tr>
+      <td>DDRM (100b)</td>
+      <td>40.77</td>
+      <td>1.99</td>
+      <td>0.9899</td>
+      <td>0.0033</td>
+      <td>0.13</td>
+      <td>5.76</td>
+      <td>100</td>
+      <td>0.412</td>
+      <td>—</td>
+    </tr>
+    <tr>
+      <td>RED-SD (500v)</td>
+      <td>29.29</td>
+      <td>1.99</td>
+      <td>0.9159</td>
+      <td>0.0304</td>
+      <td>22.77</td>
+      <td>38.85</td>
+      <td>500</td>
+      <td>0.808</td>
+      <td>—</td>
+    </tr>
+    <tr>
+      <td>SNIPS (1000m)</td>
+      <td>40.95</td>
+      <td>1.59</td>
+      <td>0.9886</td>
+      <td>0.0040</td>
+      <td>3.74</td>
+      <td>9.20</td>
+      <td>1000</td>
+      <td>1.489</td>
+      <td>—</td>
+    </tr>
+  </tbody>
+</table></div>  <a href="ffhq_deblur_aniso_sig0_1000imgs.png" target="_blank" title="Bấm để mở ảnh toàn màn hình">    <img class="fig-img" src="ffhq_deblur_aniso_sig0_1000imgs.png" loading="lazy" alt="ffhq_deblur_aniso_sig0_1000imgs.png" />  </a></section><section class="card" data-ds="FFHQ Test/" data-n="1000">  <div class="card-head">    <div>      <h2>Khử mờ Gaussian đẳng hướng <code>deblur_gauss</code></h2>      <div class="meta">FFHQ Test/ · σ<sub>y</sub> = 0 · N = 1,000 ảnh · 7 phương pháp</div>    </div>    <a class="dl-btn" href="ffhq_deblur_gauss_sig0_1000imgs.png" download>⬇ Tải PNG gốc</a>  </div>  <div class="pills"><span class="pill">Ảnh mờ đầu vào (Baseline)</span><span class="pill">Nghịch đảo giả H†y</span><span class="pill">DDRM (20b)</span><span class="pill">DDRM (50b)</span><span class="pill">DDRM (100b)</span><span class="pill">RED-SD (500v)</span><span class="pill">SNIPS (1000m)</span></div>  <div class="tbl-wrap"><table class="dataframe metrics-tbl">
+  <thead>
+    <tr style="text-align: right;">
+      <th>Phương pháp</th>
+      <th>PSNR TB (dB)</th>
+      <th>PSNR ±</th>
+      <th>SSIM TB</th>
+      <th>SSIM ±</th>
+      <th>KID (×10³)</th>
+      <th>FID</th>
+      <th>NFEs</th>
+      <th>Thời gian TB (s)</th>
+      <th>PSNR vùng mất (dB)</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>Ảnh mờ đầu vào (Baseline)</td>
+      <td>23.32</td>
+      <td>1.42</td>
+      <td>0.7740</td>
+      <td>0.0413</td>
+      <td>107.61</td>
+      <td>112.51</td>
+      <td>0</td>
+      <td>0.000</td>
+      <td>—</td>
+    </tr>
+    <tr>
+      <td>Nghịch đảo giả H†y</td>
+      <td>34.38</td>
+      <td>1.56</td>
+      <td>0.9495</td>
+      <td>0.0151</td>
+      <td>34.94</td>
+      <td>48.36</td>
+      <td>0</td>
+      <td>0.001</td>
+      <td>—</td>
+    </tr>
+    <tr>
+      <td>DDRM (20b)</td>
+      <td>39.96</td>
+      <td>1.97</td>
+      <td>0.9871</td>
+      <td>0.0039</td>
+      <td>2.42</td>
+      <td>10.00</td>
+      <td>20</td>
+      <td>0.201</td>
+      <td>—</td>
+    </tr>
+    <tr>
+      <td>DDRM (50b)</td>
+      <td>41.37</td>
+      <td>2.01</td>
+      <td>0.9907</td>
+      <td>0.0030</td>
+      <td>0.26</td>
+      <td>5.86</td>
+      <td>50</td>
+      <td>0.206</td>
+      <td>—</td>
+    </tr>
+    <tr>
+      <td>DDRM (100b)</td>
+      <td>42.17</td>
+      <td>2.00</td>
+      <td>0.9923</td>
+      <td>0.0026</td>
+      <td>-0.31</td>
+      <td>4.28</td>
+      <td>100</td>
+      <td>0.409</td>
+      <td>—</td>
+    </tr>
+    <tr>
+      <td>RED-SD (500v)</td>
+      <td>31.20</td>
+      <td>1.94</td>
+      <td>0.9392</td>
+      <td>0.0236</td>
+      <td>19.37</td>
+      <td>35.11</td>
+      <td>500</td>
+      <td>0.818</td>
+      <td>—</td>
+    </tr>
+    <tr>
+      <td>SNIPS (1000m)</td>
+      <td>43.67</td>
+      <td>1.85</td>
+      <td>0.9937</td>
+      <td>0.0021</td>
+      <td>0.54</td>
+      <td>4.29</td>
+      <td>1000</td>
+      <td>1.443</td>
+      <td>—</td>
+    </tr>
+  </tbody>
+</table></div>  <a href="ffhq_deblur_gauss_sig0_1000imgs.png" target="_blank" title="Bấm để mở ảnh toàn màn hình">    <img class="fig-img" src="ffhq_deblur_gauss_sig0_1000imgs.png" loading="lazy" alt="ffhq_deblur_gauss_sig0_1000imgs.png" />  </a></section><section class="card" data-ds="FFHQ Test/" data-n="1000">  <div class="card-head">    <div>      <h2>Vá ảnh (Inpainting) <code>inpainting</code></h2>      <div class="meta">FFHQ Test/ · σ<sub>y</sub> = 0 · N = 1,000 ảnh · 5 phương pháp</div>    </div>    <a class="dl-btn" href="ffhq_inpainting_sig0_1000imgs.png" download>⬇ Tải PNG gốc</a>  </div>  <div class="pills"><span class="pill">Vá nội suy mượt (Baseline)</span><span class="pill">DDRM (20b)</span><span class="pill">DDRM (50b)</span><span class="pill">DDRM (100b)</span><span class="pill">SNIPS (1000m)</span></div>  <div class="tbl-wrap"><table class="dataframe metrics-tbl">
+  <thead>
+    <tr style="text-align: right;">
+      <th>Phương pháp</th>
+      <th>PSNR TB (dB)</th>
+      <th>PSNR ±</th>
+      <th>SSIM TB</th>
+      <th>SSIM ±</th>
+      <th>KID (×10³)</th>
+      <th>FID</th>
+      <th>NFEs</th>
+      <th>Thời gian TB (s)</th>
+      <th>PSNR vùng mất (dB)</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>Vá nội suy mượt (Baseline)</td>
+      <td>29.70</td>
+      <td>1.71</td>
+      <td>0.9446</td>
+      <td>0.0105</td>
+      <td>44.23</td>
+      <td>58.00</td>
+      <td>0</td>
+      <td>0.000</td>
+      <td>26.69</td>
+    </tr>
+    <tr>
+      <td>DDRM (20b)</td>
+      <td>27.67</td>
+      <td>1.82</td>
+      <td>0.9094</td>
+      <td>0.0207</td>
+      <td>22.87</td>
+      <td>42.35</td>
+      <td>20</td>
+      <td>0.085</td>
+      <td>24.69</td>
+    </tr>
+    <tr>
+      <td>DDRM (50b)</td>
+      <td>29.67</td>
+      <td>2.07</td>
+      <td>0.9414</td>
+      <td>0.0164</td>
+      <td>8.17</td>
+      <td>25.70</td>
+      <td>50</td>
+      <td>0.211</td>
+      <td>26.71</td>
+    </tr>
+    <tr>
+      <td>DDRM (100b)</td>
+      <td>30.78</td>
+      <td>2.17</td>
+      <td>0.9535</td>
+      <td>0.0144</td>
+      <td>2.76</td>
+      <td>18.32</td>
+      <td>100</td>
+      <td>0.405</td>
+      <td>27.83</td>
+    </tr>
+    <tr>
+      <td>SNIPS (1000m)</td>
+      <td>32.29</td>
+      <td>2.48</td>
+      <td>0.9657</td>
+      <td>0.0126</td>
+      <td>1.08</td>
+      <td>13.44</td>
+      <td>1000</td>
+      <td>1.440</td>
+      <td>29.28</td>
+    </tr>
+  </tbody>
+</table></div>  <a href="ffhq_inpainting_sig0_1000imgs.png" target="_blank" title="Bấm để mở ảnh toàn màn hình">    <img class="fig-img" src="ffhq_inpainting_sig0_1000imgs.png" loading="lazy" alt="ffhq_inpainting_sig0_1000imgs.png" />  </a></section><section class="card" data-ds="FFHQ Test/" data-n="1000">  <div class="card-head">    <div>      <h2>Tô màu ảnh xám (Colorization) <code>color</code></h2>      <div class="meta">FFHQ Test/ · σ<sub>y</sub> = 0 · N = 1,000 ảnh · 5 phương pháp</div>    </div>    <a class="dl-btn" href="ffhq_color_sig0_1000imgs.png" download>⬇ Tải PNG gốc</a>  </div>  <div class="pills"><span class="pill">Ảnh xám gốc (Baseline)</span><span class="pill">DDRM (20b)</span><span class="pill">DDRM (50b)</span><span class="pill">DDRM (100b)</span><span class="pill">SNIPS (1000m)</span></div>  <div class="tbl-wrap"><table class="dataframe metrics-tbl">
+  <thead>
+    <tr style="text-align: right;">
+      <th>Phương pháp</th>
+      <th>PSNR TB (dB)</th>
+      <th>PSNR ±</th>
+      <th>SSIM TB</th>
+      <th>SSIM ±</th>
+      <th>KID (×10³)</th>
+      <th>FID</th>
+      <th>NFEs</th>
+      <th>Thời gian TB (s)</th>
+      <th>PSNR vùng mất (dB)</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>Ảnh xám gốc (Baseline)</td>
+      <td>21.11</td>
+      <td>2.64</td>
+      <td>0.9252</td>
+      <td>0.0440</td>
+      <td>53.87</td>
+      <td>66.40</td>
+      <td>0</td>
+      <td>0.000</td>
+      <td>—</td>
+    </tr>
+    <tr>
+      <td>DDRM (20b)</td>
+      <td>24.23</td>
+      <td>3.88</td>
+      <td>0.9418</td>
+      <td>0.0410</td>
+      <td>4.33</td>
+      <td>25.72</td>
+      <td>20</td>
+      <td>0.087</td>
+      <td>—</td>
+    </tr>
+    <tr>
+      <td>DDRM (50b)</td>
+      <td>23.91</td>
+      <td>3.84</td>
+      <td>0.9391</td>
+      <td>0.0415</td>
+      <td>3.53</td>
+      <td>24.56</td>
+      <td>50</td>
+      <td>0.205</td>
+      <td>—</td>
+    </tr>
+    <tr>
+      <td>DDRM (100b)</td>
+      <td>23.37</td>
+      <td>3.88</td>
+      <td>0.9335</td>
+      <td>0.0451</td>
+      <td>3.06</td>
+      <td>24.42</td>
+      <td>100</td>
+      <td>0.420</td>
+      <td>—</td>
+    </tr>
+    <tr>
+      <td>SNIPS (1000m)</td>
+      <td>15.94</td>
+      <td>3.51</td>
+      <td>0.7280</td>
+      <td>0.1230</td>
+      <td>36.28</td>
+      <td>57.59</td>
+      <td>1000</td>
+      <td>1.499</td>
+      <td>—</td>
+    </tr>
+  </tbody>
+</table></div>  <a href="ffhq_color_sig0_1000imgs.png" target="_blank" title="Bấm để mở ảnh toàn màn hình">    <img class="fig-img" src="ffhq_color_sig0_1000imgs.png" loading="lazy" alt="ffhq_color_sig0_1000imgs.png" />  </a></section><section class="card" data-ds="FFHQ Test/" data-n="1000">  <div class="card-head">    <div>      <h2>Khử nhiễu Gaussian (Denoising) <code>deno</code></h2>      <div class="meta">FFHQ Test/ · σ<sub>y</sub> = 0.75 · N = 1,000 ảnh · 6 phương pháp</div>    </div>    <a class="dl-btn" href="ffhq_deno_sig0.75_1000imgs.png" download>⬇ Tải PNG gốc</a>  </div>  <div class="pills"><span class="pill">Ảnh nhiễu đầu vào (Baseline)</span><span class="pill">MMSE 1 bước</span><span class="pill">DDRM (20b)</span><span class="pill">DDRM (50b)</span><span class="pill">DDRM (100b)</span><span class="pill">SNIPS (1000m)</span></div>  <div class="tbl-wrap"><table class="dataframe metrics-tbl">
+  <thead>
+    <tr style="text-align: right;">
+      <th>Phương pháp</th>
+      <th>PSNR TB (dB)</th>
+      <th>PSNR ±</th>
+      <th>SSIM TB</th>
+      <th>SSIM ±</th>
+      <th>KID (×10³)</th>
+      <th>FID</th>
+      <th>NFEs</th>
+      <th>Thời gian TB (s)</th>
+      <th>PSNR vùng mất (dB)</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>Ảnh nhiễu đầu vào (Baseline)</td>
+      <td>7.61</td>
+      <td>0.09</td>
+      <td>0.0567</td>
+      <td>0.0161</td>
+      <td>538.20</td>
+      <td>423.56</td>
+      <td>0</td>
+      <td>0.000</td>
+      <td>—</td>
+    </tr>
+    <tr>
+      <td>MMSE 1 bước</td>
+      <td>21.79</td>
+      <td>1.31</td>
+      <td>0.7107</td>
+      <td>0.0620</td>
+      <td>23.44</td>
+      <td>47.46</td>
+      <td>1</td>
+      <td>0.008</td>
+      <td>—</td>
+    </tr>
+    <tr>
+      <td>DDRM (20b)</td>
+      <td>20.80</td>
+      <td>1.28</td>
+      <td>0.6718</td>
+      <td>0.0681</td>
+      <td>26.75</td>
+      <td>50.18</td>
+      <td>20</td>
+      <td>0.080</td>
+      <td>—</td>
+    </tr>
+    <tr>
+      <td>DDRM (50b)</td>
+      <td>20.58</td>
+      <td>1.28</td>
+      <td>0.6641</td>
+      <td>0.0661</td>
+      <td>25.26</td>
+      <td>49.30</td>
+      <td>50</td>
+      <td>0.209</td>
+      <td>—</td>
+    </tr>
+    <tr>
+      <td>DDRM (100b)</td>
+      <td>20.13</td>
+      <td>1.30</td>
+      <td>0.6459</td>
+      <td>0.0679</td>
+      <td>26.33</td>
+      <td>49.87</td>
+      <td>100</td>
+      <td>0.413</td>
+      <td>—</td>
+    </tr>
+    <tr>
+      <td>SNIPS (1000m)</td>
+      <td>16.47</td>
+      <td>1.49</td>
+      <td>0.4671</td>
+      <td>0.0806</td>
+      <td>41.68</td>
+      <td>67.29</td>
+      <td>1000</td>
+      <td>1.439</td>
+      <td>—</td>
+    </tr>
+  </tbody>
+</table></div>  <a href="ffhq_deno_sig0.75_1000imgs.png" target="_blank" title="Bấm để mở ảnh toàn màn hình">    <img class="fig-img" src="ffhq_deno_sig0.75_1000imgs.png" loading="lazy" alt="ffhq_deno_sig0.75_1000imgs.png" />  </a></section><section class="card" data-ds="FFHQ Test/" data-n="1000">  <div class="card-head">    <div>      <h2>Khôi phục từ phép đo nén (CS) <code>cs</code></h2>      <div class="meta">FFHQ Test/ · σ<sub>y</sub> = 0 · N = 1,000 ảnh · 5 phương pháp</div>    </div>    <a class="dl-btn" href="ffhq_cs_sig0_1000imgs.png" download>⬇ Tải PNG gốc</a>  </div>  <div class="pills"><span class="pill">Nghịch đảo giả H†y (Baseline)</span><span class="pill">DDRM (20b)</span><span class="pill">DDRM (50b)</span><span class="pill">DDRM (100b)</span><span class="pill">SNIPS (1000m)</span></div>  <div class="tbl-wrap"><table class="dataframe metrics-tbl">
+  <thead>
+    <tr style="text-align: right;">
+      <th>Phương pháp</th>
+      <th>PSNR TB (dB)</th>
+      <th>PSNR ±</th>
+      <th>SSIM TB</th>
+      <th>SSIM ±</th>
+      <th>KID (×10³)</th>
+      <th>FID</th>
+      <th>NFEs</th>
+      <th>Thời gian TB (s)</th>
+      <th>PSNR vùng mất (dB)</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>Nghịch đảo giả H†y (Baseline)</td>
+      <td>17.30</td>
+      <td>1.80</td>
+      <td>0.4920</td>
+      <td>0.0513</td>
+      <td>415.49</td>
+      <td>368.00</td>
+      <td>0</td>
+      <td>0.001</td>
+      <td>—</td>
+    </tr>
+    <tr>
+      <td>DDRM (20b)</td>
+      <td>22.18</td>
+      <td>2.83</td>
+      <td>0.7656</td>
+      <td>0.0691</td>
+      <td>74.33</td>
+      <td>87.27</td>
+      <td>20</td>
+      <td>0.085</td>
+      <td>—</td>
+    </tr>
+    <tr>
+      <td>DDRM (50b)</td>
+      <td>24.95</td>
+      <td>2.87</td>
+      <td>0.8448</td>
+      <td>0.0514</td>
+      <td>38.97</td>
+      <td>53.67</td>
+      <td>50</td>
+      <td>0.207</td>
+      <td>—</td>
+    </tr>
+    <tr>
+      <td>DDRM (100b)</td>
+      <td>26.89</td>
+      <td>2.74</td>
+      <td>0.8860</td>
+      <td>0.0364</td>
+      <td>22.00</td>
+      <td>37.99</td>
+      <td>100</td>
+      <td>0.412</td>
+      <td>—</td>
+    </tr>
+    <tr>
+      <td>SNIPS (1000m)</td>
+      <td>30.82</td>
+      <td>2.70</td>
+      <td>0.9389</td>
+      <td>0.0230</td>
+      <td>7.75</td>
+      <td>21.07</td>
+      <td>1000</td>
+      <td>1.443</td>
+      <td>—</td>
+    </tr>
+  </tbody>
+</table></div>  <a href="ffhq_cs_sig0_1000imgs.png" target="_blank" title="Bấm để mở ảnh toàn màn hình">    <img class="fig-img" src="ffhq_cs_sig0_1000imgs.png" loading="lazy" alt="ffhq_cs_sig0_1000imgs.png" />  </a></section>
+  </main>
+  <script>
+    let curDs = 'ALL', curN = 'ALL';
+    function applyFilter() {
+      document.querySelectorAll('.card').forEach(el => {
+        const okDs = curDs === 'ALL' || el.dataset.ds === curDs;
+        const okN = curN === 'ALL' || el.dataset.n === curN;
+        el.classList.toggle('hidden', !(okDs && okN));
+      });
+    }
+    document.querySelectorAll('.flt').forEach(b => b.addEventListener('click', () => {
+      document.querySelectorAll('.flt').forEach(x => x.classList.remove('active'));
+      b.classList.add('active'); curDs = b.dataset.fds; applyFilter();
+    }));
+    document.querySelectorAll('.flt-n').forEach(b => b.addEventListener('click', () => {
+      document.querySelectorAll('.flt-n').forEach(x => x.classList.remove('active'));
+      b.classList.add('active'); curN = b.dataset.fn; applyFilter();
+    }));
+  </script>
+</body>
+</html>
