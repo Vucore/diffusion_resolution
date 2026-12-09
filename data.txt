@@ -2,7 +2,7 @@ https://huggingface.co/datasets/saitsharipov/CelebA-HQ
 https://huggingface.co/datasets/marcosv/ffhq-dataset
 
 
-
+Bash
 # (1) Denoising
 python main.py --ni --config custom.yml --doc celeba --timesteps 20 --eta 0.85 --etaB 1 --deg deno --sigma_0 0.05 -i celeba_deno_0_491
 
