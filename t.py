@@ -3,8 +3,8 @@ import shutil
 import numpy as np
 
 # ==================== 1. CẤU HÌNH ĐƯỜNG DẪN ====================
-source_dir = "/Users/nguyenngocminh/Documents/Vu/Ky8/TTNT_NC/Images"  # Folder chứa ảnh hiện tại của bạn
-output_dir = "/Users/nguyenngocminh/Documents/Vu/Ky8/TTNT_NC/Test"                         # Folder Test sẽ được tạo ra để lưu ảnh Val
+source_dir = "/Users/n/Images"  # Folder chứa ảnh hiện tại của bạn
+output_dir = "/Users/ng/Test"                         # Folder Test sẽ được tạo ra để lưu ảnh Val
 
 # Tùy chọn: True nếu muốn CẮT (Move), False nếu muốn SAO CHÉP (Copy)
 MOVE_FILES = False 
