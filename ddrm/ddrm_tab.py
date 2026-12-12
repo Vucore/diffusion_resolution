@@ -3,7 +3,7 @@ ddrm_tab.py
 -----------
 Compact, single-viewport evaluation UI for Tab 1 ("🧪 Thực nghiệm DDRM"):
 - ① All 9 restoration tasks visible simultaneously in a 3×3 grid with live config summaries + inline editable parameters.
-- ② Two full-dataset evaluation sources (FFHQ Test/ 3,000 images & external CelebA folder) with live x → y preview & inline run settings.
+- ② Two evaluation sources (FFHQ Test/ 3,000 images & external CelebA folder) with selectable run-count limit (1 to all), live x → y preview & inline run settings.
 - ③ All comparison methods for the selected task in a compact multi-column grid with concise explanations & main adjustable configs.
 - ④ Direct main-canvas results: Rows = Methods × Columns = Metrics, export toolbar, trade-off charts, and compact visual preview.
 """
@@ -704,10 +704,10 @@ def render_ddrm_experiment_tab(
 
             st.session_state["exp_task_cfgs"][task_id] = dict(task_params)
 
-    # ── CARD ②: DATASET (3,000 FFHQ / CELEBA) + LIVE PREVIEW + INLINE PARAMS ─
+    # ── CARD ②: DATASET (FFHQ / CELEBA) + RUN COUNT + LIVE PREVIEW ───────────
     with col_data:
         with st.container(border=True):
-            st.markdown("**② Bộ dữ liệu & Xem trước** *(chạy trọn bộ 1 lượt)*")
+            st.markdown("**② Bộ dữ liệu & Xem trước**")
             dataset_choice = st.radio(
                 "Nguồn dữ liệu",
                 ["🖼️ FFHQ Test/ (3.000 ảnh)", "📂 CelebA / CelebA-HQ (Thư mục ngoài)"],
@@ -740,18 +740,18 @@ def render_ddrm_experiment_tab(
                         all_imgs = sorted([f for f in os.listdir(ext_dir) if f.lower().endswith(valid_exts)])
                         selected_items = [(fn, os.path.join(ext_dir, fn)) for fn in all_imgs]
                         dir_name = os.path.basename(ext_dir.rstrip("/")) or "CelebA"
-                        dataset_source_label = f"CelebA ({dir_name} · {len(selected_items):,} ảnh)"
+                        dataset_source_label = f"CelebA ({dir_name})"
                         if not selected_items:
                             st.warning("⚠️ Thư mục chưa có ảnh hợp lệ (.png/.jpg/.webp).")
                     else:
                         st.error("❌ Không tìm thấy thư mục.")
                 else:
-                    st.info("📥 Nhập đường dẫn thư mục ảnh CelebA trên máy để nạp toàn bộ.")
+                    st.info("📥 Nhập đường dẫn thư mục ảnh CelebA trên máy để nạp ảnh.")
             else:
                 if os.path.isdir(test_dir):
                     all_imgs = sorted([f for f in os.listdir(test_dir) if f.lower().endswith(valid_exts)])
                     selected_items = [(fn, os.path.join(test_dir, fn)) for fn in all_imgs]
-                    dataset_source_label = f"FFHQ Test/ ({len(selected_items):,} ảnh)"
+                    dataset_source_label = "FFHQ Test/"
                 else:
                     st.error("❌ Không tìm thấy thư mục `Test/`.")
 
@@ -759,11 +759,65 @@ def render_ddrm_experiment_tab(
                 return
 
             n_total_dataset = len(selected_items)
-            prev_idx_key = f"exp_prev_idx_{dataset_choice}"
-            if prev_idx_key not in st.session_state or st.session_state[prev_idx_key] >= n_total_dataset:
-                st.session_state[prev_idx_key] = 0
+            preset_counts = [1, 4, 10, 20, 50, 100, 500, 1000]
+            run_limit_opts: List[int] = [c for c in preset_counts if c < n_total_dataset]
+            run_limit_opts.append(n_total_dataset)
 
-            primary_name, primary_src = selected_items[int(st.session_state[prev_idx_key])]
+            default_limit = 4 if 4 in run_limit_opts else run_limit_opts[0]
+            default_limit_idx = run_limit_opts.index(default_limit)
+
+            def _fmt_run_limit(n_val: int) -> str:
+                if n_val == n_total_dataset:
+                    return f"Toàn bộ ({n_val:,} ảnh)"
+                if n_val == 1:
+                    return "1 ảnh (đang xem)"
+                if n_val == MIN_IMAGES_FOR_KID:
+                    return f"{n_val:,} ảnh (bật KID)"
+                if n_val == MIN_IMAGES_FOR_FID:
+                    return f"{n_val:,} ảnh (bật KID & FID)"
+                return f"{n_val:,} ảnh"
+
+            rc_limit, rc_bs = st.columns([1.35, 1.0], gap="small")
+            with rc_limit:
+                run_limit = int(
+                    st.selectbox(
+                        "Số lượng ảnh chạy",
+                        run_limit_opts,
+                        index=default_limit_idx,
+                        format_func=_fmt_run_limit,
+                        key=f"exp_run_limit_ui_{n_total_dataset}",
+                        help="Chọn số ảnh đánh giá (1 hoặc 4 ảnh để demo nhanh; ≥ 20 ảnh để bật KID; ≥ 50 ảnh để bật FID).",
+                    )
+                )
+            with rc_bs:
+                bs_opts = [4, 8, 16, 32, 64, 128, 256]
+                bs_default_idx = 4 if ctx.device == "cuda" else 2
+                batch_size = st.selectbox(
+                    "Batch size",
+                    bs_opts,
+                    index=bs_default_idx,
+                    key="exp_batch_size_ui",
+                    help="Số ảnh chạy song song mỗi đợt (GPU CUDA khuyến nghị 64–256; CPU/MPS: 16–32).",
+                )
+
+            prev_idx_key = f"exp_prev_idx_{dataset_choice}"
+            if run_limit == 1:
+                if prev_idx_key not in st.session_state or st.session_state[prev_idx_key] >= n_total_dataset:
+                    st.session_state[prev_idx_key] = 0
+                prev_idx = int(st.session_state[prev_idx_key])
+                eval_items = [selected_items[prev_idx]]
+                rand_pool_n = n_total_dataset
+                preview_meas_seed = int(st.session_state.get("exp_run_seed", 1234))
+            else:
+                eval_items = selected_items[:run_limit]
+                if prev_idx_key not in st.session_state or st.session_state[prev_idx_key] >= len(eval_items):
+                    st.session_state[prev_idx_key] = 0
+                prev_idx = int(st.session_state[prev_idx_key])
+                rand_pool_n = len(eval_items)
+                preview_meas_seed = int(st.session_state.get("exp_run_seed", 1234)) + prev_idx
+
+            n_eval = len(eval_items)
+            primary_name, primary_src = selected_items[prev_idx]
             primary_pil = _load_pil_face(primary_src, image_size, center_crop_square)
             primary_t01 = transforms.ToTensor()(primary_pil).unsqueeze(0).to(device)
             preview_meas = create_shared_measurement(
@@ -773,11 +827,11 @@ def render_ddrm_experiment_tab(
                 task_params=task_params,
                 config=config,
                 device=device,
-                measurement_seed=int(st.session_state.get("exp_run_seed", 1234)),
+                measurement_seed=preview_meas_seed,
                 simulate=True,
             )
 
-            # Side-by-side preview x -> y + compact inline controls (Batch, Preview, Seed)
+            # Side-by-side preview x -> y + compact inline controls (Switch, Preview, Seed)
             pv_x, pv_y, pv_ctrl = st.columns([1.0, 1.0, 1.15], gap="small")
             with pv_x:
                 st.image(primary_pil.resize((124, 124), Image.NEAREST), caption=f"Gốc $x$ (`{primary_name}`)", width=124)
@@ -789,17 +843,14 @@ def render_ddrm_experiment_tab(
                 )
             with pv_ctrl:
                 if st.button("🎲 Đổi ảnh xem", width="stretch", key=f"exp_rand_prev_{dataset_choice}"):
-                    st.session_state[prev_idx_key] = int(np.random.randint(0, n_total_dataset))
+                    if rand_pool_n > 1:
+                        nxt_idx = int(np.random.randint(0, rand_pool_n))
+                        if nxt_idx == prev_idx:
+                            nxt_idx = (prev_idx + 1) % rand_pool_n
+                        st.session_state[prev_idx_key] = nxt_idx
+                    else:
+                        st.session_state[prev_idx_key] = 0
                     st.rerun()
-                bs_opts = [4, 8, 16, 32, 64, 128, 256]
-                bs_default_idx = 4 if ctx.device == "cuda" else 2
-                batch_size = st.selectbox(
-                    "Batch size",
-                    bs_opts,
-                    index=bs_default_idx,
-                    key="exp_batch_size_ui",
-                    help="Số ảnh chạy song song mỗi đợt (GPU CUDA khuyến nghị 64–256; CPU/MPS: 16–32).",
-                )
                 s_col1, s_col2 = st.columns(2, gap="small")
                 preview_limit = s_col1.number_input(
                     "Ảnh xem",
@@ -808,7 +859,7 @@ def render_ddrm_experiment_tab(
                     value=4,
                     step=1,
                     key="exp_preview_limit_ui",
-                    help="Số ảnh mẫu vẽ lưới sau khi chạy (metrics luôn tính đủ 100% tập).",
+                    help="Số ảnh mẫu tối đa vẽ lưới sau khi chạy (metrics luôn tính đủ trên số lượng ảnh chạy).",
                 )
                 run_seed = s_col2.number_input(
                     "Seed",
@@ -1045,38 +1096,50 @@ def render_ddrm_experiment_tab(
         }
 
         # Compact single-row run bar
-        can_dist = n_total_dataset >= MIN_IMAGES_FOR_KID
+        can_dist = n_eval >= MIN_IMAGES_FOR_KID
         dist_lbl = (
-            f"📏 Tính chỉ số độ chân thực phân phối **KID** & **FID** (Inception-v3 · {n_total_dataset:,} ảnh)"
-            if n_total_dataset >= MIN_IMAGES_FOR_FID
+            f"📏 Tính chỉ số độ chân thực phân phối **KID** & **FID** (Inception-v3 · {n_eval:,} ảnh)"
+            if n_eval >= MIN_IMAGES_FOR_FID
             else (
                 f"📏 Tính chỉ số khoảng cách phân phối **KID** (Inception-v3 · FID cần $N \\ge {MIN_IMAGES_FOR_FID}$)"
                 if can_dist
-                else f"📏 Chỉ số phân phối KID/FID cần $N \\ge {MIN_IMAGES_FOR_KID}$ ảnh"
+                else f"📏 Chỉ số phân phối KID/FID cần $N \\ge {MIN_IMAGES_FOR_KID}$ ảnh (đang chọn {n_eval:,})"
             )
         )
+        eff_bs_preview = max(1, min(int(batch_size), n_eval))
+        run_scope_lbl = f"toàn bộ {n_eval:,}" if n_eval == n_total_dataset else f"{n_eval:,} / {n_total_dataset:,}"
         bar_l, bar_r = st.columns([1.25, 1.25], vertical_alignment="center", gap="small")
         with bar_l:
-            enable_dist_metrics = st.checkbox(
-                dist_lbl,
-                value=can_dist,
-                disabled=not can_dist,
-                key="exp_enable_dist_metrics",
-                help=(
-                    "KID (Kernel Inception Distance) và FID (Fréchet Inception Distance) đo khoảng cách phân phối đặc trưng "
-                    "Inception-v3 giữa tập ảnh khôi phục và tập ảnh gốc — phản ánh độ sắc nét & chân thực (càng thấp càng tốt)."
-                ),
+            dist_help = (
+                "KID (Kernel Inception Distance) và FID (Fréchet Inception Distance) đo khoảng cách phân phối đặc trưng "
+                "Inception-v3 giữa tập ảnh khôi phục và tập ảnh gốc — phản ánh độ sắc nét & chân thực (càng thấp càng tốt)."
             )
+            if can_dist:
+                enable_dist_metrics = st.checkbox(
+                    dist_lbl,
+                    value=True,
+                    key="exp_enable_dist_metrics",
+                    help=dist_help,
+                )
+            else:
+                st.checkbox(
+                    dist_lbl,
+                    value=False,
+                    disabled=True,
+                    key="exp_enable_dist_metrics_off",
+                    help=dist_help,
+                )
+                enable_dist_metrics = False
         with bar_r:
             run_btn = st.button(
-                f"🚀 Chạy đối sánh toàn bộ {n_total_dataset:,} ảnh ({len(selected_method_ids)} phương pháp · batch {int(batch_size)})",
+                f"🚀 Chạy đối sánh {run_scope_lbl} ảnh ({len(selected_method_ids)} phương pháp · batch {eff_bs_preview})",
                 type="primary",
                 width="stretch",
                 disabled=len(selected_method_ids) == 0,
                 key="exp_run_eval_btn",
             )
 
-    # ── EXECUTION ENGINE (FULL SELECTED DATASET, SHARED y_0, TORCH-FIDELITY) ─
+    # ── EXECUTION ENGINE (SELECTED SUBSET OR FULL DATASET, SHARED y_0, TORCH-FIDELITY) ─
     if run_btn:
         exec_plan: List[Dict[str, Any]] = [
             {
@@ -1090,7 +1153,7 @@ def render_ddrm_experiment_tab(
 
         pbar = st.progress(0.0)
         status_box = st.empty()
-        n_total_imgs = len(selected_items)
+        n_total_imgs = len(eval_items)
         eff_batch = max(1, min(int(batch_size), n_total_imgs))
         shared_op = build_task_operator(
             task_id, task_params, config.data.channels, image_size, device
@@ -1118,7 +1181,7 @@ def render_ddrm_experiment_tab(
                         job_png_dirs[job["run_key"]] = d_j
 
                 for chunk_start in range(0, n_total_imgs, eff_batch):
-                    chunk_items = selected_items[chunk_start : chunk_start + eff_batch]
+                    chunk_items = eval_items[chunk_start : chunk_start + eff_batch]
                     chunk_meas: List[SharedMeasurement] = []
                     chunk_row_entries: List[Optional[Dict[str, Any]]] = []
 
@@ -1290,6 +1353,8 @@ def render_ddrm_experiment_tab(
                 "dataset_label": dataset_source_label,
                 "image_size": image_size,
                 "n_images": n_total_imgs,
+                "dataset_total_images": n_total_dataset,
+                "run_limit": int(run_limit),
                 "batch_size": eff_batch,
                 "center_crop_square": bool(center_crop_square),
                 "device": ctx.device,

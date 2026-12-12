@@ -1596,7 +1596,7 @@ def main():
             ### 🧪 Quy trình nhanh trong Tab “Thực nghiệm DDRM”
 
             1. **① Tác vụ suy biến $H$**: Toàn bộ 9 tác vụ hiện sẵn dạng lưới $3 \times 3$ kèm tóm tắt cấu hình; bấm trực tiếp vào 1 tác vụ và chỉnh tham số ngay bên dưới.
-            2. **② Bộ dữ liệu**: Chọn **FFHQ `Test/` (3.000 ảnh)** hoặc **CelebA / CelebA-HQ (Thư mục ngoài)** để chạy trọn bộ 1 lượt; kiểm tra ảnh mẫu $x \to y$, `Batch size`, `Ảnh xem`, `Seed` ngay trên cùng khung.
+            2. **② Bộ dữ liệu**: Chọn **FFHQ `Test/` (3.000 ảnh)** hoặc **CelebA / CelebA-HQ (Thư mục ngoài)** và chọn **Số lượng ảnh chạy** (`1 ảnh`, `4 ảnh`, ..., hoặc `Toàn bộ`); kiểm tra ảnh mẫu $x \to y$, `Batch size`, `Ảnh xem`, `Seed` ngay trên cùng khung.
             3. **③ Phương pháp đối sánh**: Tích chọn các phương pháp áp dụng cho tác vụ (`Baseline`, $H^\dagger y$, `MMSE 1 bước`, `DDRM`, `RED-SD`, `SNIPS`, `DGP`), chỉnh các tham số chính ngay trên từng thẻ và bấm **🚀 Chạy đối sánh**.
             4. **④ Kết quả**: Bảng **Hàng = Phương pháp · Cột = Metrics**, 5 nút xuất file (`CSV`, `JSON`, `PNG`, `ZIP`), biểu đồ đánh đổi và lưới ảnh đại diện hiện trực tiếp ngay bên dưới.
 

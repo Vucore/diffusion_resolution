@@ -24,8 +24,8 @@
 
 | Tập dữ liệu | Vai trò | Số lượng & Kích thước | Vị trí / Nguồn |
 | :--- | :--- | :--- | :--- |
-| **FFHQ (Train)** | Huấn luyện mô hình khuếch tán `ckpt_708000.pth` | ~47.000 ảnh · $64 \times 64$ | [`marcosv/ffhq-dataset`](https://huggingface.co/datasets/marcosv/ffhq-dataset) |
-| **FFHQ (`Test/`)** | Đánh giá **trong miền (In-domain)** cho cả 7 phương pháp (gồm cả DGP) | **3.000 ảnh** · $64 \times 64$ | Local: `Test/` · Modal: `/vol/Test/` |
+| **FFHQ (Train)** | Huấn luyện mô hình khuếch tán `ckpt_708000.pth` | **57.000 ảnh** · $64 \times 64$ *(chia 57k train / 3k test)* | Kaggle: [`mihailchirobocea/ffhq-64-train-50k`](https://www.kaggle.com/datasets/mihailchirobocea/ffhq-64-train-50k) |
+| **FFHQ (`Test/`)** | Đánh giá **trong miền (In-domain)** cho cả 7 phương pháp (gồm cả DGP) | **3.000 ảnh** · $64 \times 64$ *(tách từ cùng bộ Kaggle)* | Local: `Test/` · Modal: `/vol/Test/` |
 | **CelebA-HQ (`validation`)** | Đánh giá **chéo miền (Cross-domain)** cho nhóm Diffusion *(bỏ DGP để tránh lộ dữ liệu train CelebA)* | **1.000 ảnh** · $64 \times 64$ *(tải tự động từ split `validation` 2.000 ảnh)* | Modal: `/vol/celeba_hq_64/` ([`mattymchen/celeba-hq`](https://huggingface.co/datasets/mattymchen/celeba-hq)) |
 | **Ảnh hư tổn mẫu** | Demo nhanh khôi phục trực tiếp trên Web UI | 90 ảnh (9 lỗi × 10 ảnh) | Local: `Test_Degraded/` *(tạo bằng `generate_degraded_dataset.py`)* |
 
