@@ -801,23 +801,31 @@ def render_ddrm_experiment_tab(
                 )
 
             prev_idx_key = f"exp_prev_idx_{dataset_choice}"
-            if run_limit == 1:
-                if prev_idx_key not in st.session_state or st.session_state[prev_idx_key] >= n_total_dataset:
-                    st.session_state[prev_idx_key] = 0
-                prev_idx = int(st.session_state[prev_idx_key])
-                eval_items = [selected_items[prev_idx]]
-                rand_pool_n = n_total_dataset
-                preview_meas_seed = int(st.session_state.get("exp_run_seed", 1234))
-            else:
-                eval_items = selected_items[:run_limit]
-                if prev_idx_key not in st.session_state or st.session_state[prev_idx_key] >= len(eval_items):
-                    st.session_state[prev_idx_key] = 0
-                prev_idx = int(st.session_state[prev_idx_key])
-                rand_pool_n = len(eval_items)
-                preview_meas_seed = int(st.session_state.get("exp_run_seed", 1234)) + prev_idx
+            subset_key = f"exp_rand_subset_{dataset_choice}_{run_limit}"
+            saved_indices = st.session_state.get(subset_key)
+            has_valid_subset = (
+                run_limit < n_total_dataset
+                and isinstance(saved_indices, list)
+                and len(saved_indices) == run_limit
+                and all(0 <= int(i) < n_total_dataset for i in saved_indices)
+            )
+            is_random_subset = bool(has_valid_subset)
 
+            if is_random_subset:
+                eval_indices = [int(i) for i in saved_indices]
+            else:
+                eval_indices = list(range(run_limit))
+
+            eval_items = [selected_items[i] for i in eval_indices]
             n_eval = len(eval_items)
-            primary_name, primary_src = selected_items[prev_idx]
+
+            if prev_idx_key not in st.session_state or st.session_state[prev_idx_key] >= n_eval:
+                st.session_state[prev_idx_key] = 0
+            loc_prev_idx = int(st.session_state[prev_idx_key])
+            primary_ds_idx = eval_indices[loc_prev_idx]
+
+            preview_meas_seed = int(st.session_state.get("exp_run_seed", 1234)) + loc_prev_idx
+            primary_name, primary_src = selected_items[primary_ds_idx]
             primary_pil = _load_pil_face(primary_src, image_size, center_crop_square)
             primary_t01 = transforms.ToTensor()(primary_pil).unsqueeze(0).to(device)
             preview_meas = create_shared_measurement(
@@ -831,7 +839,7 @@ def render_ddrm_experiment_tab(
                 simulate=True,
             )
 
-            # Side-by-side preview x -> y + compact inline controls (Switch, Preview, Seed)
+            # Side-by-side preview x -> y + compact inline controls (Random, Preview, Seed)
             pv_x, pv_y, pv_ctrl = st.columns([1.0, 1.0, 1.15], gap="small")
             with pv_x:
                 st.image(primary_pil.resize((124, 124), Image.NEAREST), caption=f"Gốc $x$ (`{primary_name}`)", width=124)
@@ -842,15 +850,53 @@ def render_ddrm_experiment_tab(
                     width=124,
                 )
             with pv_ctrl:
-                if st.button("🎲 Đổi ảnh xem", width="stretch", key=f"exp_rand_prev_{dataset_choice}"):
-                    if rand_pool_n > 1:
-                        nxt_idx = int(np.random.randint(0, rand_pool_n))
-                        if nxt_idx == prev_idx:
-                            nxt_idx = (prev_idx + 1) % rand_pool_n
-                        st.session_state[prev_idx_key] = nxt_idx
-                    else:
+                if run_limit == 1 and n_total_dataset > 1:
+                    if st.button(
+                        "🎲 Random ảnh khác",
+                        width="stretch",
+                        key=f"exp_rand_btn_{dataset_choice}_{run_limit}",
+                        help=f"Chọn ngẫu nhiên 1 ảnh khác trong {n_total_dataset:,} ảnh để xem và chạy.",
+                    ):
+                        rng = np.random.default_rng()
+                        nxt_ds_idx = int(rng.integers(0, n_total_dataset))
+                        if nxt_ds_idx == primary_ds_idx:
+                            nxt_ds_idx = (primary_ds_idx + 1) % n_total_dataset
+                        st.session_state[subset_key] = [nxt_ds_idx]
                         st.session_state[prev_idx_key] = 0
-                    st.rerun()
+                        st.rerun()
+                elif 1 < run_limit < n_total_dataset:
+                    b_rand, b_step = st.columns([1.45, 0.95], gap="small")
+                    if b_rand.button(
+                        f"🎲 Random {run_limit}",
+                        width="stretch",
+                        key=f"exp_rand_btn_{dataset_choice}_{run_limit}",
+                        help=f"Lấy ngẫu nhiên {run_limit} ảnh mới từ toàn bộ {n_total_dataset:,} ảnh trong kho.",
+                    ):
+                        rng = np.random.default_rng()
+                        sampled = sorted(int(i) for i in rng.choice(n_total_dataset, size=run_limit, replace=False))
+                        if sampled == eval_indices and n_total_dataset > run_limit:
+                            sampled = sorted(int(i) for i in rng.choice(n_total_dataset, size=run_limit, replace=False))
+                        st.session_state[subset_key] = sampled
+                        st.session_state[prev_idx_key] = 0
+                        st.rerun()
+                    if b_step.button(
+                        f"👁️ {loc_prev_idx + 1}/{n_eval}",
+                        width="stretch",
+                        key=f"exp_step_prev_{dataset_choice}_{run_limit}",
+                        help="Xem lần lượt từng ảnh trong danh sách sẽ chạy.",
+                    ):
+                        st.session_state[prev_idx_key] = (loc_prev_idx + 1) % n_eval
+                        st.rerun()
+                else:
+                    if st.button("🎲 Đổi ảnh xem", width="stretch", key=f"exp_rand_prev_{dataset_choice}"):
+                        if n_eval > 1:
+                            nxt_idx = int(np.random.randint(0, n_eval))
+                            if nxt_idx == loc_prev_idx:
+                                nxt_idx = (loc_prev_idx + 1) % n_eval
+                            st.session_state[prev_idx_key] = nxt_idx
+                        else:
+                            st.session_state[prev_idx_key] = 0
+                        st.rerun()
                 s_col1, s_col2 = st.columns(2, gap="small")
                 preview_limit = s_col1.number_input(
                     "Ảnh xem",
@@ -1107,7 +1153,12 @@ def render_ddrm_experiment_tab(
             )
         )
         eff_bs_preview = max(1, min(int(batch_size), n_eval))
-        run_scope_lbl = f"toàn bộ {n_eval:,}" if n_eval == n_total_dataset else f"{n_eval:,} / {n_total_dataset:,}"
+        if n_eval == n_total_dataset:
+            run_scope_lbl = f"toàn bộ {n_eval:,}"
+        elif is_random_subset:
+            run_scope_lbl = f"{n_eval:,} ảnh ngẫu nhiên / {n_total_dataset:,}"
+        else:
+            run_scope_lbl = f"{n_eval:,} / {n_total_dataset:,}"
         bar_l, bar_r = st.columns([1.25, 1.25], vertical_alignment="center", gap="small")
         with bar_l:
             dist_help = (
@@ -1355,6 +1406,8 @@ def render_ddrm_experiment_tab(
                 "n_images": n_total_imgs,
                 "dataset_total_images": n_total_dataset,
                 "run_limit": int(run_limit),
+                "is_random_subset": bool(is_random_subset),
+                "selected_image_names": [fn for fn, _ in eval_items[:100]],
                 "batch_size": eff_batch,
                 "center_crop_square": bool(center_crop_square),
                 "device": ctx.device,
