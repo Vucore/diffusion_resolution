@@ -4,7 +4,7 @@
 
 - **Tên học phần:** Hệ thống thông minh
 - **Lớp học phần:** `22Nh15`
-- **Tên đề tài:** Phục hồi ảnh suy giảm dựa trên mô hình khuếch tán khử nhiễu
+- **Tên đề tài:** Phục hồi ảnh suy giảm khuôn mặt dựa trên mô hình khuếch tán khử nhiễu
 - **Bài báo gốc:** *Denoising Diffusion Restoration Models (DDRM)* — Bahjat Kawar, Michael Elad, Stefano Ermon, Jiaming Song (NeurIPS 2022)
 
 ### Danh sách thành viên nhóm
